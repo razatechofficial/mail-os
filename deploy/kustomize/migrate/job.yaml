@@ -1,0 +1,89 @@
+# The release's Postgres migrations (cmd/migrate-postgres up: golang-migrate,
+# migrations/postgres in the image), run before the new server and worker
+# pods roll out. The server never migrates on start. Idempotent: a second
+# run of the same release changes nothing.
+#
+# Image: mailos, the same digest as the server (the migrator is
+# /app/mailos-migrate-postgres in it, the migrations under /app/migrations).
+#
+# Argo CD runs it as a Sync hook in wave -1: after the ConfigMap, its service
+# account and its egress policies (wave -2), before the Deployments (wave 0).
+# A PreSync hook would run before the ConfigMap exists on the first sync. A
+# Job's pod template cannot change, so the hook is recreated each sync
+# (BeforeHookCreation). Without Argo CD, delete the previous Job first:
+#   kubectl -n mailos delete job mailos-migrate --ignore-not-found
+#   kubectl apply -k deploy/kustomize/overlays/dev
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mailos-migrate
+  labels:
+    app.kubernetes.io/name: mailos
+    app.kubernetes.io/component: migrate
+    app.kubernetes.io/part-of: mailos
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  # No automatic retry: a failed migration leaves the version "dirty" and
+  # needs a person (migrate-postgres version, then fix and force).
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  # Kept a week for its logs.
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mailos
+        app.kubernetes.io/component: migrate
+        app.kubernetes.io/part-of: mailos
+    spec:
+      restartPolicy: Never
+      serviceAccountName: mailos-migrate
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate-postgres
+          image: mailos
+          imagePullPolicy: IfNotPresent
+          # Relative -dir: the image's working directory is /app.
+          command: ["/app/mailos-migrate-postgres", "up"]
+          workingDir: /app
+          # config.LoadDatabase reads APP_ENV and the Postgres settings only.
+          envFrom:
+            - configMapRef:
+                name: mailos-config
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: POSTGRES_PASSWORD}
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: trust
+              mountPath: /etc/mailos/trust
+              readOnly: true
+      volumes:
+        - name: trust
+          secret:
+            secretName: mailos-trust
+            items:
+              - key: ca.crt
+                path: ca.crt
