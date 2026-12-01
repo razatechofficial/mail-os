@@ -1,0 +1,24 @@
+# The server's HTTP and gRPC certificate. The worker mounts it too: it
+# listens on neither, but config.Load refuses a non-plaintext environment
+# without HTTP_TLS_* and GRPC_TLS_* files.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: mailos-tls
+spec:
+  secretName: mailos-tls
+  duration: 720h
+  renewBefore: 240h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  dnsNames:
+    - mailos-server
+    - mailos-server.mailos.svc
+    - mailos-server.mailos.svc.cluster.local
+  usages:
+    - server auth
+  issuerRef:
+    kind: ClusterIssuer
+    name: internal-ca
