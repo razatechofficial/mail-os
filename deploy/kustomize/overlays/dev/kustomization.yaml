@@ -3,9 +3,8 @@
 # are): the base's TLS settings apply here too.
 #
 # The image names are the GHCR repositories' (mailos, mailos-worker). In the
-# gitops repository Jenkins pins them by digest per application:
-#   applications/mailos/server/overlays/dev   images: mailos
-#   applications/mailos/worker/overlays/dev   images: mailos-worker
+# gitops repository Jenkins pins both by digest in one overlay, as for IAM:
+#   applications/mailos/overlays/dev   images: mailos, mailos-worker
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 

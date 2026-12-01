@@ -23,14 +23,12 @@
 //  10. generate a CycloneDX SBOM per image (archived as evidence)
 //  11. push GHCR + resolve the digest of every image
 //  12. verify every published digest is pullable
-//  13. open ONE GitOps DEV PR pinning both digests and squash-merge it to
-//      main (Argo tracks main):
-//        mailos        -> applications/mailos/server/overlays/dev
-//        mailos-worker -> applications/mailos/worker/overlays/dev
+//  13. open a GitOps DEV PR that pins both digests in the one MailOS overlay,
+//      applications/mailos/overlays/dev (images mailos and mailos-worker), and
+//      squash-merge it to main (Argo tracks main)
 //
 // Integration and e2e gates run in Jenkinsfile.pr (Multibranch), before merge.
-// Promote: gitops ci/Jenkinsfile.promote APP=mailos/server and
-// APP=mailos/worker (same digests).
+// Promote: gitops ci/Jenkinsfile.promote APP=mailos (same digests).
 //
 // Jenkins job: Pipeline (not Multibranch), branch */main, script path Jenkinsfile
 // ============================================================================
@@ -61,7 +59,7 @@ pipeline {
 
         // The release's other image, from the same commit and Dockerfile:
         // built, linted, scanned and given an SBOM like mailos, and (unlike
-        // IAM's companions) pushed and pinned in its own GitOps overlay.
+        // IAM's companions) pushed and pinned beside mailos in the overlay.
         COMPANION_IMAGES = 'mailos-worker'
 
         DOCKERFILE = 'deployments/Dockerfile'
@@ -489,48 +487,59 @@ PY
 
                       BRANCH="ci/mailos-dev-${GIT_COMMIT_SHORT}-${BUILD_NUMBER}"
 
-                      # Image -> its DEV overlay. The kustomize image name in
-                      # each overlay is the image name.
-                      overlay_for() {
-                        case "$1" in
-                          mailos)        echo "applications/mailos/server/overlays/dev" ;;
-                          mailos-worker) echo "applications/mailos/worker/overlays/dev" ;;
-                          *) echo "no GitOps overlay for $1" >&2; return 1 ;;
-                        esac
-                      }
-
-                      for name in ${IMAGE_NAME} ${COMPANION_IMAGES}; do
-                        test -d "$(overlay_for "${name}")"
-                      done
+                      # One DEV overlay for MailOS, as for IAM (applications/iam):
+                      # its kustomization pins every image of the release, each
+                      # under its own name (mailos, mailos-worker).
+                      OVERLAY="applications/mailos/overlays/dev"
+                      FILE="${OVERLAY}/kustomization.yaml"
+                      test -f "${FILE}"
 
                       git checkout -B "${BRANCH}"
 
                       for name in ${IMAGE_NAME} ${COMPANION_IMAGES}; do
-                        OVERLAY="$(overlay_for "${name}")"
                         REPO="${REGISTRY}/${IMAGE_OWNER}/${name}"
                         DIGEST="$(cat "${WORKSPACE}/${DIGEST_FILE}-${name}")"
                         if command -v kustomize >/dev/null 2>&1; then
                           (cd "${OVERLAY}" && kustomize edit set image \
                             "${name}=${REPO}:${IMAGE_TAG}@${DIGEST}")
                         else
-                          FILE="${OVERLAY}/kustomization.yaml"
-                          sed -i.bak -E "s|^([[:space:]]*newName:[[:space:]]*).*|\\1${REPO}|" "${FILE}"
-                          sed -i.bak -E "s|^([[:space:]]*newTag:[[:space:]]*).*|\\1\"${IMAGE_TAG}\"|" "${FILE}"
-                          if grep -qE '^[[:space:]]*digest:' "${FILE}"; then
-                            sed -i.bak -E "s|^([[:space:]]*digest:[[:space:]]*).*|\\1${DIGEST}|" "${FILE}"
-                          else
-                            sed -i.bak -E "s|^([[:space:]]*newTag:[[:space:]]*.*)|\\1\\n    digest: ${DIGEST}|" "${FILE}"
-                          fi
-                          rm -f "${FILE}.bak"
+                          # Without kustomize: edit only this image's entry. A
+                          # file-wide sed would give both images one digest.
+                          python3 - "${FILE}" "${name}" "${REPO}" "${IMAGE_TAG}" "${DIGEST}" <<'PY'
+import re, sys
+
+path, name, repo, tag, digest = sys.argv[1:6]
+lines = open(path, encoding="utf-8").read().split("\n")
+start = None
+for i, line in enumerate(lines):
+    m = re.match(r"^(\s*)- name:\s*['\"]?([^'\"\s#]+)", line)
+    if m and m.group(2) == name:
+        start, indent = i, len(m.group(1)) + 2
+        break
+if start is None:
+    raise SystemExit(f"no images entry named {name} in {path}")
+end = start + 1
+while end < len(lines):
+    stripped = lines[end].lstrip()
+    if stripped and (len(lines[end]) - len(stripped) < indent or stripped.startswith("- ")):
+        break
+    end += 1
+body = [l for l in lines[start + 1:end]
+        if not re.match(r"^\s*(newName|newTag|digest):", l)]
+pad = " " * indent
+entry = [lines[start], f"{pad}newName: {repo}", f'{pad}newTag: "{tag}"', f"{pad}digest: {digest}"]
+lines[start:end] = entry + body
+open(path, "w", encoding="utf-8").write("\n".join(lines))
+PY
                         fi
-                        git add "${OVERLAY}"
                       done
+                      git add "${OVERLAY}"
 
                       git config user.name "jenkins-ci[bot]"
                       git config user.email "jenkins-ci@razatechofficial.local"
 
                       if git diff --cached --quiet; then
-                        echo "DEV overlays already at these digests; skip PR"
+                        echo "DEV overlay already at these digests; skip PR"
                         exit 0
                       fi
 
@@ -584,9 +593,8 @@ Artifacts (one commit, one Dockerfile)
 - App commit: ${IMAGE_SHA_TAG}
 - App version: ${APP_VERSION}
 ${ARTIFACTS}
-Overlays
-- applications/mailos/server/overlays/dev (mailos)
-- applications/mailos/worker/overlays/dev (mailos-worker)
+Overlay
+- applications/mailos/overlays/dev (images mailos and mailos-worker)
 
 Compliance gates (all passed before push)
 - go mod verify + go vet (default, integration, e2e tags) + unit tests (-race, no skips)
@@ -601,7 +609,7 @@ Compliance gates (all passed before push)
 
 Frameworks: NIST SSDF, NIST SP 800-204D, CIS container practices, OWASP SBOM, SLSA build-once-promote
 
-STAGING/PROD: run gitops ci/Jenkinsfile.promote with the same digests (never rebuild).
+STAGING/PROD: run gitops ci/Jenkinsfile.promote APP=mailos with the same digests (never rebuild).
 EOF
                           TITLE="chore(dev): bump mailos and mailos-worker to ${GIT_COMMIT_SHORT}"
 
@@ -758,7 +766,7 @@ CI compliance OK
   digest: ${env.IMAGE_REPO}@${env.IMAGE_DIGEST}
   companions: ${env.COMPANION_IMAGES} (digests in the GitOps PR)
   evidence: ${env.BUILD_URL}artifact/${env.SCAN_REPORT_DIR}/
-  next: promote via gitops ci/Jenkinsfile.promote (same digests)
+  next: promote via gitops ci/Jenkinsfile.promote APP=mailos (same digests)
 """
         }
         failure {
