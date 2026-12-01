@@ -1,0 +1,60 @@
+# Dev overlay: the base plus every component, one replica of each workload.
+# development is not a plaintext environment (only local, test and e2e
+# are): the base's TLS settings apply here too.
+#
+# The image names are the GHCR repositories' (mailos, mailos-worker). In the
+# gitops repository Jenkins pins them by digest per application:
+#   applications/mailos/server/overlays/dev   images: mailos
+#   applications/mailos/worker/overlays/dev   images: mailos-worker
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: mailos
+
+resources:
+  - ../../base
+
+components:
+  - ../../server
+  - ../../worker
+  - ../../migrate
+
+images:
+  - name: mailos
+    newName: ghcr.io/razatechofficial/mailos
+    newTag: latest
+  - name: mailos-worker
+    newName: ghcr.io/razatechofficial/mailos-worker
+    newTag: latest
+
+patches:
+  - target:
+      kind: ConfigMap
+      name: mailos-config
+    patch: |-
+      - op: replace
+        path: /data/APP_ENV
+        value: development
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: mailos-(server|worker)
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 2
+  - target:
+      kind: Deployment
+      name: mailos-(server|worker)
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources
+        value:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: "1"
+            memory: 512Mi
