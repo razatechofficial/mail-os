@@ -1,0 +1,33 @@
+# IAM dials https://mailos-server.mailos.svc.cluster.local:8443 and gRPC on
+# :9443 (IAM deploy/kustomize/base/configmap.yaml MAILOS_HTTP_URL,
+# MAILOS_GRPC_ADDR). The pods listen on 8080 and 9090; NetworkPolicy matches
+# the pod ports (deployments/networkpolicy/server-ingress.yaml).
+apiVersion: v1
+kind: Service
+metadata:
+  name: mailos-server
+  labels:
+    app.kubernetes.io/name: mailos
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: mailos
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: mailos
+    app.kubernetes.io/component: server
+  ports:
+    - name: https
+      port: 8443
+      targetPort: http
+      protocol: TCP
+      appProtocol: https
+    - name: grpc
+      port: 9443
+      targetPort: grpc
+      protocol: TCP
+      appProtocol: grpc
+    - name: metrics
+      port: 9102
+      targetPort: metrics
+      protocol: TCP
+      appProtocol: http
