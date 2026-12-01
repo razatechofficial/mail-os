@@ -1,0 +1,164 @@
+# No replicas field: the HPA (hpa.yaml) owns the count. The asynq
+# schedules are unique per interval (infrastructure/worker/server.go), so
+# replicas do not duplicate them.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mailos-worker
+  labels:
+    app.kubernetes.io/name: mailos
+    app.kubernetes.io/component: worker
+    app.kubernetes.io/part-of: mailos
+spec:
+  revisionHistoryLimit: 5
+  minReadySeconds: 10
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mailos
+      app.kubernetes.io/component: worker
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mailos
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/part-of: mailos
+    spec:
+      serviceAccountName: mailos-worker
+      automountServiceAccountToken: false
+      # asynq waits WORKER_SEND_TIMEOUT (30 s) + 5 s for sends in flight.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: mailos
+              app.kubernetes.io/component: worker
+      containers:
+        - name: worker
+          # The mailos-worker image's entrypoint is the worker; the command
+          # says so here too.
+          image: mailos-worker
+          imagePullPolicy: IfNotPresent
+          command: ["/app/mailos-worker"]
+          ports:
+            - name: metrics
+              containerPort: 9102
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: mailos-config
+          env:
+            # Secret mailos-secrets (../base/secret.yaml.example).
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: POSTGRES_PASSWORD}
+            - name: KEY_MANAGER_MASTER_KEY
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: KEY_MANAGER_MASTER_KEY}
+            - name: AUDIT_DIGEST_SIGNING_KEY
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: AUDIT_DIGEST_SIGNING_KEY}
+            - name: IAM_SERVICE_CLIENT_ID
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: IAM_SERVICE_CLIENT_ID}
+            - name: IAM_SERVICE_TENANT_ID
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: IAM_SERVICE_TENANT_ID}
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: REDIS_PASSWORD, optional: true}
+            - name: AUDIT_DIGEST_PREVIOUS_KEYS
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: AUDIT_DIGEST_PREVIOUS_KEYS, optional: true}
+            - name: KEY_MANAGER_NEW_MASTER_KEY
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: KEY_MANAGER_NEW_MASTER_KEY, optional: true}
+            - name: UNSUBSCRIBE_SIGNING_KEY
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: UNSUBSCRIBE_SIGNING_KEY, optional: true}
+            - name: SMTP_USERNAME
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: SMTP_USERNAME, optional: true}
+            - name: SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: SMTP_PASSWORD, optional: true}
+            - name: KAFKA_SASL_USERNAME
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: KAFKA_SASL_USERNAME, optional: true}
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: KAFKA_SASL_PASSWORD, optional: true}
+            - name: KAFKA_SASL_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: KAFKA_SASL_CLIENT_SECRET, optional: true}
+          # The worker serves no API: its only listener is the metrics one
+          # (internal/app/app.go serveMetrics, plain HTTP on METRICS_ADDR).
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+              scheme: HTTP
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+              scheme: HTTP
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            # config.Load needs the listener certificate files outside
+            # local and test, though the worker serves neither listener.
+            - name: tls
+              mountPath: /etc/mailos/tls
+              readOnly: true
+            - name: trust
+              mountPath: /etc/mailos/trust
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tls
+          secret:
+            secretName: mailos-tls
+            defaultMode: 0440
+        - name: trust
+          secret:
+            secretName: mailos-trust
+            items:
+              - key: ca.crt
+                path: ca.crt
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
