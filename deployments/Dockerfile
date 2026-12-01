@@ -1,10 +1,12 @@
 # syntax=docker/dockerfile:1.7
 # MailOS image: the server, the worker, the Postgres migrator and the
-# bootstrap in one distroless nonroot image, so every Deployment and Job run
-# the same digest. The entrypoint is the server; the others are chosen with
-# `command`:
+# bootstrap in one distroless nonroot image. The default target (server) has
+# the server as its entrypoint; the others are chosen with `command`. The
+# worker target is the same filesystem with the worker as its entrypoint, so
+# CI publishes it as mailos-worker:
 #
 #   docker build -f deployments/Dockerfile -t mailos:dev --build-arg VERSION=$(git describe --tags --always) .
+#   docker build -f deployments/Dockerfile --target worker -t mailos-worker:dev .
 #   command: ["/app/mailos-worker"]
 #   command: ["/app/mailos-migrate-postgres", "up"]
 #   command: ["/app/mailos-bootstrap"]   (default templates, sending domain, test send)
@@ -45,7 +47,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     done
 
 # -------- Runtime stage --------
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian12:nonroot AS runtime
 
 ARG VERSION=dev
 ARG COMMIT=unknown
@@ -76,5 +78,16 @@ LABEL org.opencontainers.image.title="mailos" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${COMMIT}" \
       org.opencontainers.image.vendor="razatechofficial"
+
+# -------- Worker (--target worker) --------
+FROM runtime AS worker
+
+LABEL org.opencontainers.image.title="mailos-worker" \
+      org.opencontainers.image.description="Razatech MailOS worker (queues and schedules)"
+
+ENTRYPOINT ["/app/mailos-worker"]
+
+# -------- Server (default target, last) --------
+FROM runtime AS server
 
 ENTRYPOINT ["/app/mailos-server"]
