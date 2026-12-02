@@ -86,7 +86,7 @@ func TestErrors(t *testing.T) {
 	f, c := newClient(t)
 	ctx := context.Background()
 	_, err := c.Check(ctx, "6f1c3c3e-6a38-4a8f-9a59-2b9d3b6a8a10", platform, "view_overview", acs.User(alice))
-	if acs.Reason(err) != "TENANT_NOT_BOUND" || errors.Is(err, acs.ErrUnavailable) {
+	if acs.Reason(err) != "TENANT_MISMATCH" || errors.Is(err, acs.ErrUnavailable) {
 		t.Fatalf("tenant scope: %v", err)
 	}
 	_, err = c.Write(ctx, acs.PlatformTenant, []acs.Update{acs.Touch(platform, "platform_owner", acs.User(alice), time.Time{})}, "")
