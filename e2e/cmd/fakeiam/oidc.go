@@ -18,7 +18,8 @@ package main
 // token). Access
 // tokens are console tokens (aud exactly mailos-console, azp the client);
 // the id_token's aud is the client. Switching workspace is a new
-// authorization: re-register the persona with another tid first. The IAM
+// authorization: re-register the persona with another tid first (an
+// authorization without a login_hint signs the last persona in again). The IAM
 // is no audience of a console token, so /oauth/userinfo and the IAM API
 // refuse it (401 invalid_token), as the IAM does (D10 item 5).
 //
@@ -105,6 +106,11 @@ type provider struct {
 	// (prompt=login) keeps it, as the IAM's step-up of a session does; a
 	// plain sign-in starts a new one.
 	sessions map[string]string
+	// session is the login_hint of the last sign-in: the IdP session of the
+	// suite's one browser (Playwright runs one worker), which an
+	// authorization request without a login_hint (a workspace switch's
+	// prompt=select_account) signs in again, as the IAM's session cookie does.
+	session string
 }
 
 func newProvider(iam *fakeiam.IAM) *provider {
@@ -207,7 +213,14 @@ func (o *provider) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o.mu.Lock()
-	p, ok := o.personas[q.Get("login_hint")]
+	hint := q.Get("login_hint")
+	if hint == "" {
+		hint = o.session
+	}
+	p, ok := o.personas[hint]
+	if ok {
+		o.session = hint
+	}
 	o.mu.Unlock()
 	if !ok {
 		oauthError(w, http.StatusBadRequest, "invalid_request", "no persona is registered for this login_hint")
@@ -219,10 +232,10 @@ func (o *provider) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	code := randomToken()
 	o.mu.Lock()
-	sid, ok := o.sessions[q.Get("login_hint")]
+	sid, ok := o.sessions[hint]
 	if !ok || q.Get("prompt") != "login" {
 		sid = uuid.NewString()
-		o.sessions[q.Get("login_hint")] = sid
+		o.sessions[hint] = sid
 	}
 	o.codes[code] = grant{client: cl, p: p, redirectURI: redirect, challenge: q.Get("code_challenge"), nonce: q.Get("nonce"),
 		sid: sid, authTime: auth, expires: time.Now().Add(codeLifetime)}
