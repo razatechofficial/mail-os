@@ -35,7 +35,9 @@ func NewTenantHandler(tenants *tenant.Service, repo tenant.Repository) *TenantHa
 // Mount registers the routes.
 func (h *TenantHandler) Mount(api *gin.RouterGroup, g middleware.Guard) {
 	h.guard = g
-	api.GET("/me", g.Require(access.PermTemplatesRead), h.Me)
+	// Any role, or the workspace's administrators who assign them
+	// (manage_roles) without holding one.
+	api.GET("/me", g.RequireAny(access.PermTemplatesRead, access.PermRolesManage), h.Me)
 	api.GET("/organizations", g.Require(access.PermSettingsRead), h.ListOrganizations)
 	api.GET("/organizations/:id", g.Require(access.PermSettingsRead), h.GetOrganization)
 	api.GET("/tenant/settings", g.Require(access.PermSettingsRead), h.GetSettings)
@@ -97,7 +99,8 @@ func (h *TenantHandler) organization(c *gin.Context) (organizationView, error) {
 		return organizationView{}, err
 	}
 	return organizationView{ID: t.ID, Name: t.Name, Slug: t.ID, IsActive: t.Active, CreatedAt: t.CreatedAt, UpdatedAt: s.UpdatedAt,
-		Settings: map[string]any{"four_eyes_publish": s.FourEyesPublish, "message_retention_days": s.MessageRetentionDays}}, nil
+		Settings: map[string]any{"four_eyes_publish": s.FourEyesPublish, "four_eyes_roles": s.FourEyesRoles,
+			"message_retention_days": s.MessageRetentionDays}}, nil
 }
 
 // ListOrganizations is GET /organizations: the caller's own tenant only.
@@ -137,8 +140,10 @@ func (h *TenantHandler) GetSettings(c *gin.Context) {
 }
 
 type settingsInput struct {
-	FourEyesPublish      bool `json:"four_eyes_publish"`
-	MessageRetentionDays *int `json:"message_retention_days"`
+	FourEyesPublish bool `json:"four_eyes_publish"`
+	// FourEyesRoles: omitted keeps the current value.
+	FourEyesRoles        *bool `json:"four_eyes_roles"`
+	MessageRetentionDays *int  `json:"message_retention_days"`
 }
 
 // UpdateSettings is PUT /tenant/settings (mailos_admin, step-up).
@@ -148,8 +153,18 @@ func (h *TenantHandler) UpdateSettings(c *gin.Context) {
 		return
 	}
 	p := middleware.PrincipalFrom(c)
-	s, err := h.tenants.UpdateSettings(c.Request.Context(), domaintenant.Settings{TenantID: p.TenantID,
-		FourEyesPublish: in.FourEyesPublish, MessageRetentionDays: in.MessageRetentionDays}, p.Actor())
+	next := domaintenant.Settings{TenantID: p.TenantID, FourEyesPublish: in.FourEyesPublish, MessageRetentionDays: in.MessageRetentionDays}
+	if in.FourEyesRoles != nil {
+		next.FourEyesRoles = *in.FourEyesRoles
+	} else {
+		cur, err := h.tenants.Settings(c.Request.Context(), p.TenantID)
+		if err != nil {
+			response.FromError(c, err)
+			return
+		}
+		next.FourEyesRoles = cur.FourEyesRoles
+	}
+	s, err := h.tenants.UpdateSettings(c.Request.Context(), next, p.Actor())
 	if err != nil {
 		response.FromError(c, err)
 		return
