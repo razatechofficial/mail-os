@@ -1163,20 +1163,20 @@
     "securitySchemes": {
       "bearer": {
         "bearerFormat": "JWT",
-        "description": "IAM access token (aud mailos or the console client).",
+        "description": "IAM access token: a service's or an application's browser user's (aud mailos), or the MailOS console's in a workspace's context (aud exactly mailos-console, azp the console's one client, a tid). The console's token without a tid gets 404 here.",
         "scheme": "bearer",
         "type": "http"
       },
       "platformBearer": {
         "bearerFormat": "JWT",
-        "description": "IAM access token of a platform account for the platform API: aud exactly mailos-platform, no tid, org_id or act (Bearer, or DPoP when the token carries cnf.jkt). Refused on /api/v1, as every /api/v1 token is refused here.",
+        "description": "The MailOS console's token in platform context: aud exactly mailos-console, azp the console's one client, no tid, org_id or act (Bearer, or DPoP when the token carries cnf.jkt). The same client's token with a tid gets 404 here, every other token 401. Each route answers 404 without mailos/platform#operate, 403 without its permission, then 401 insufficient_user_authentication (RFC 9470) when the sign-in is weaker or older than its operation class allows (reads: phishing-resistant within 8 h; writes: within 15 min; key management and publishing: urn:iam:acr:aal3 within 5 min).",
         "scheme": "bearer",
         "type": "http"
       }
     }
   },
   "info": {
-    "description": "Transactional email for IAM and the MailOS console. Every /api/v1 operation needs an IAM access token (Bearer, or DPoP for sender-constrained tokens). A console user's permissions are decided in ACS on every request (mailos/workspace:<tid>, tid always the token's; the token's roles are never read): 404 when MailOS is not enabled for the workspace or the person is not its member, 403 naming no permission without a MailOS role (admin, template_editor, template_publisher, operator, auditor, viewer) that allows the action, 503 with Retry-After when ACS cannot answer; services and browser applications are the application registry's. each operation has a class in the operation table (tenant read, write, sensitive): sensitive operations need a sign-in no older than 5 minutes with a second factor (acr ranked password < mfa < phishing-resistant < urn:iam:acr:aal3; other values rank 0), and a permitted caller who falls short gets 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 WWW-Authenticate challenge (acr_values, max_age); a caller without the permission gets 403 and no challenge; a delegated token on a sensitive operation gets 403. The platform API (/api/platform/v1) takes only platform tokens (aud mailos-platform, no tenant); each of its routes is guarded by a permission of the MailOS ACS module, checked in ACS on every request: 403 FORBIDDEN without an active platform role, 503 when ACS cannot answer.",
+    "description": "Transactional email for IAM and the MailOS console. Every /api/v1 operation needs an IAM access token (Bearer, or DPoP for sender-constrained tokens). A console user's permissions are decided in ACS on every request (mailos/workspace:<tid>, tid always the token's; the token's roles are never read): 404 when MailOS is not enabled for the workspace or the person is not its member, 403 naming no permission without a MailOS role (admin, template_editor, template_publisher, operator, auditor, viewer) that allows the action, 503 with Retry-After when ACS cannot answer; services and browser applications are the application registry's. each operation has a class in the operation table (tenant read, write, sensitive): sensitive operations need a sign-in no older than 5 minutes with a second factor (acr ranked password < mfa < phishing-resistant < urn:iam:acr:aal3; other values rank 0), and a permitted caller who falls short gets 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 WWW-Authenticate challenge (acr_values, max_age); a caller without the permission gets 403 and no challenge; a delegated token on a sensitive operation gets 403. The console's one token (aud exactly mailos-console, azp its client) carries a tid on /api/v1; without one it gets 404 here. The platform API (/api/platform/v1) takes only the console's token in platform context (no tenant); each of its routes is guarded by the entry gate mailos/platform#operate (404 without an active platform role) and a permission of the MailOS ACS module (403 FORBIDDEN without it), both checked in ACS on every request (503 when ACS cannot answer), then by its operation class's sign-in (401 insufficient_user_authentication).",
     "title": "MailOS API",
     "version": "2.0.0"
   },
