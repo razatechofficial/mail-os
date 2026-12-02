@@ -366,6 +366,42 @@ type Manifest struct {
 type Backfill struct {
 	Workspace *acs.Workspace
 	Now       func() time.Time
+	Retry     Retry
+}
+
+// Retry is how the offline tools ride out ACS being briefly unavailable,
+// over its quota (QUOTA_EXCEEDED answers ResourceExhausted, which the
+// client reports as unavailable) or between replicas: Attempts tries
+// (default 6), waiting Wait (default 1 s), then twice as long each time,
+// at most 30 s. A refusal (an error with ACS's reason) and "not enabled"
+// are never retried. Writes are safe to retry: each batch has its
+// idempotency key, and a touch or delete is idempotent anyway.
+type Retry struct {
+	Attempts int
+	Wait     time.Duration
+}
+
+func (r Retry) do(ctx context.Context, fn func() error) error {
+	attempts, wait := r.Attempts, r.Wait
+	if attempts <= 0 {
+		attempts = 6
+	}
+	if wait <= 0 {
+		wait = time.Second
+	}
+	var err error
+	for i := range attempts {
+		if err = fn(); err == nil || !errors.Is(err, acs.ErrUnavailable) || acs.Reason(err) != "" || i == attempts-1 {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, 30*time.Second)
+	}
+	return err
 }
 
 // batchKey is the idempotency key of a batch: a retry of the same
@@ -388,7 +424,7 @@ func (b Backfill) Run(ctx context.Context, p Plan) (Manifest, error) {
 	if b.Workspace == nil || b.Workspace.Product != p.Product {
 		return m, errors.New("backfill: the workspace client's product is not the snapshot's console application")
 	}
-	if err := b.Workspace.Ensure(ctx, p.TenantID); err != nil {
+	if err := b.Retry.do(ctx, func() error { return b.Workspace.Ensure(ctx, p.TenantID) }); err != nil {
 		return m, fmt.Errorf("backfill: workspace structure: %w", err)
 	}
 	for start := 0; start < len(p.Writes); start += acs.MaxUpdates {
@@ -398,7 +434,11 @@ func (b Backfill) Run(ctx context.Context, p Plan) (Manifest, error) {
 			tuples[i] = holdingKey(h)
 		}
 		key := batchKey(p.TenantID, p.SnapshotAt, tuples)
-		tok, err := b.Workspace.WriteRoles(ctx, p.TenantID, chunk, nil, key)
+		var tok string
+		err := b.Retry.do(ctx, func() (err error) {
+			tok, err = b.Workspace.WriteRoles(ctx, p.TenantID, chunk, nil, key)
+			return err
+		})
 		if err != nil {
 			return m, fmt.Errorf("backfill: batch %d: %w", len(m.Batches)+1, err)
 		}
@@ -427,25 +467,52 @@ func ParseTuple(s string) (acs.RoleHolding, error) {
 }
 
 // Undo deletes the tuples a manifest recorded (the rollback). The
-// workspace's structure stays: it grants nothing alone.
-func (b Backfill) Undo(ctx context.Context, m Manifest) (string, error) {
-	var tok string
+// workspace's structure stays: it grants nothing alone. ACS refuses to
+// delete a tuple whose subject has left the tenant (SUBJECT_NOT_IN_TENANT);
+// such a batch is deleted tuple by tuple and the refused tuples are
+// returned in left: they grant nothing (every role permission needs the
+// membership), and go to the owner with the rollback record.
+func (b Backfill) Undo(ctx context.Context, m Manifest) (tok string, left []string, err error) {
+	write := func(del []acs.RoleHolding, key string) error {
+		return b.Retry.do(ctx, func() (err error) {
+			var t string
+			if t, err = b.Workspace.WriteRoles(ctx, m.TenantID, nil, del, key); err == nil {
+				tok = t
+			}
+			return err
+		})
+	}
 	for i, batch := range m.Batches {
 		var del []acs.RoleHolding
 		for _, t := range batch.Tuples {
 			h, err := ParseTuple(t)
 			if err != nil {
-				return tok, err
+				return tok, left, err
 			}
 			del = append(del, h)
 		}
 		if len(del) == 0 {
 			continue
 		}
-		var err error
-		if tok, err = b.Workspace.WriteRoles(ctx, m.TenantID, nil, del, "undo-"+batch.IdempotencyKey); err != nil {
-			return tok, fmt.Errorf("undo: batch %d: %w", i+1, err)
+		key := "undo-" + batch.IdempotencyKey
+		err := write(del, key)
+		if errors.Is(err, acs.ErrSubjectNotInTenant) {
+			err = nil
+			for j, h := range del {
+				switch e := write([]acs.RoleHolding{h}, fmt.Sprintf("%s-%d", key, j)); {
+				case errors.Is(e, acs.ErrSubjectNotInTenant):
+					left = append(left, batch.Tuples[j])
+				case e != nil:
+					err = e
+				}
+				if err != nil {
+					break
+				}
+			}
+		}
+		if err != nil {
+			return tok, left, fmt.Errorf("undo: batch %d: %w", i+1, err)
 		}
 	}
-	return tok, nil
+	return tok, left, nil
 }

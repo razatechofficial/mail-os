@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -224,7 +225,7 @@ func TestBackfillIdempotentAndUndo(t *testing.T) {
 	if err != nil || m2.Batches[0].IdempotencyKey == m.Batches[0].IdempotencyKey || !slices.Equal(f.Relationships(), first) {
 		t.Fatalf("fresh snapshot: %v %v", f.Relationships(), err)
 	}
-	if _, err := b.Undo(ctx, m); err != nil {
+	if _, _, err := b.Undo(ctx, m); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.Relationships(); len(got) != 2 {
@@ -277,5 +278,54 @@ func TestBackfillNotEnabled(t *testing.T) {
 	ws.Product = "other"
 	if _, err := (workspaceroles.Backfill{Workspace: ws}).Run(context.Background(), p); err == nil {
 		t.Fatal("another console application")
+	}
+}
+
+// ACS refuses deleting the tuple of someone who has left the workspace:
+// the undo deletes the rest one by one and reports what it kept.
+func TestUndoKeepsDepartedHolders(t *testing.T) {
+	s := snapshot()
+	f, ws := seed(t, s)
+	p, _ := workspaceroles.NewPlan(s)
+	b := workspaceroles.Backfill{Workspace: ws}
+	ctx := context.Background()
+	m, err := b.Run(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.RemoveMember(tenant, alice)
+	_, left, err := b.Undo(ctx, m)
+	if err != nil || len(left) != 1 || left[0] != "admin@user:"+alice {
+		t.Fatalf("undo: %v %v", left, err)
+	}
+	if got := f.Relationships(); len(got) != 3 || !strings.Contains(strings.Join(got, " "), "#admin@user:"+alice) {
+		t.Fatalf("after undo: %v", got)
+	}
+}
+
+// ACS unavailable for a moment (down, or over its quota) is waited out;
+// a refusal is not retried.
+func TestBackfillRetries(t *testing.T) {
+	s := snapshot()
+	f, ws := seed(t, s)
+	p, _ := workspaceroles.NewPlan(s)
+	f.SetUnavailable(true)
+	time.AfterFunc(300*time.Millisecond, func() { f.SetUnavailable(false) })
+	b := workspaceroles.Backfill{Workspace: ws, Retry: workspaceroles.Retry{Attempts: 8, Wait: 50 * time.Millisecond}}
+	if _, err := b.Run(context.Background(), p); err != nil {
+		t.Fatalf("not retried: %v", err)
+	}
+	f.SetUnavailable(true)
+	if _, err := (workspaceroles.Backfill{Workspace: ws, Retry: workspaceroles.Retry{Attempts: 2, Wait: time.Millisecond}}).Run(context.Background(), p); !errors.Is(err, acs.ErrUnavailable) {
+		t.Fatalf("gave up with %v", err)
+	}
+	f.SetUnavailable(false)
+	before := len(f.Calls())
+	f.Disable(tenant, console)
+	if _, err := (workspaceroles.Backfill{Workspace: &acs.Workspace{Client: ws.Client, Product: console}, Retry: workspaceroles.Retry{Attempts: 5, Wait: time.Millisecond}}).Run(context.Background(), p); !errors.Is(err, acs.ErrNotEnabled) {
+		t.Fatalf("not enabled: %v", err)
+	}
+	if n := len(f.Calls()) - before; n != 1 {
+		t.Fatalf("a refusal was retried: %d calls", n)
 	}
 }

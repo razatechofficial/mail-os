@@ -68,11 +68,14 @@ func run(ctx context.Context, snapshotFile, planOut, manifestFile, undoFile stri
 			return 2, err
 		}
 		defer closeFn()
-		tok, err := workspaceroles.Backfill{Workspace: ws}.Undo(ctx, m)
+		tok, left, err := workspaceroles.Backfill{Workspace: ws}.Undo(ctx, m)
+		for _, t := range left {
+			fmt.Printf("undo: kept %s: the subject has left the workspace (ACS refuses the delete; it grants nothing)\n", t)
+		}
 		if err != nil {
 			return 1, err
 		}
-		fmt.Printf("undo: %d batches removed from workspace %s; zedtoken %s\n", len(m.Batches), m.TenantID, tok)
+		fmt.Printf("undo: %d batches removed from workspace %s, %d tuples of departed subjects kept; zedtoken %s\n", len(m.Batches), m.TenantID, len(left), tok)
 		return 0, nil
 	}
 	if snapshotFile == "" || (apply && manifestFile == "") {
