@@ -29,7 +29,8 @@ func (planeVerifier) Principal(_ context.Context, raw string) (access.Principal,
 	if raw != "tenant" {
 		return access.Principal{}, errRefused
 	}
-	return access.Principal{Kind: access.KindUser, Subject: "u", TenantID: "6f1c3c3e-6a38-4a8f-9a59-2b9d3b6a8a10", Roles: access.Roles}, nil
+	return access.Principal{Kind: access.KindUser, Subject: "u", TenantID: "6f1c3c3e-6a38-4a8f-9a59-2b9d3b6a8a10", Roles: access.Roles,
+		ACR: access.ACRMFA, AuthTime: time.Now()}, nil
 }
 
 func (planeVerifier) PlatformPrincipal(_ context.Context, raw string) (access.Principal, error) {

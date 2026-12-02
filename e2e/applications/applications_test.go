@@ -129,7 +129,7 @@ func TestOnlyAdministratorsManageApplications(t *testing.T) {
 	operator, _ := fx.NewUser(t, harness.RoleOperator)
 	operator.ExpectError(t, http.StatusForbidden, "FORBIDDEN", http.MethodPost, "/api/v1/applications/"+harness.Str(app, "id")+"/suspend", nil)
 	stale := fx.As(t, harness.User{Roles: []string{harness.RoleAdmin}, AuthAge: 10 * time.Minute})
-	stale.ExpectError(t, http.StatusForbidden, "STEP_UP_REQUIRED", http.MethodPost, "/api/v1/applications", map[string]any{"name": "x"})
+	stale.ExpectError(t, http.StatusUnauthorized, "INSUFFICIENT_USER_AUTHENTICATION", http.MethodPost, "/api/v1/applications", map[string]any{"name": "x"})
 
 	// Senders must be on a verified domain.
 	r := fx.Admin(t).ExpectError(t, http.StatusUnprocessableEntity, "VALIDATION", http.MethodPost, "/api/v1/applications", map[string]any{
