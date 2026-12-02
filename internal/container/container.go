@@ -205,8 +205,11 @@ func (c *Container) buildInfrastructure(ctx context.Context) error {
 		httpClient.Transport = &http.Transport{TLSClientConfig: tc}
 	}
 	c.iamHTTP = httpClient
+	// The console's one client and audience (IAM ADR 0001 D2, D12 step 1);
+	// services keep IAM_AUDIENCE.
 	c.Verifier = jwt.NewVerifier(jwt.Config{Issuer: cfg.IAM.Issuer, Audience: cfg.IAM.Audience,
-		ConsoleAudiences: cfg.IAM.ConsoleAudiences, CacheTTL: cfg.IAM.JWKSCacheTTL, ClockSkew: cfg.IAM.ClockSkew, HTTPClient: httpClient})
+		ConsoleAudience: cfg.Console.Resource, ConsoleClientID: cfg.Console.ClientID,
+		CacheTTL: cfg.IAM.JWKSCacheTTL, ClockSkew: cfg.IAM.ClockSkew, HTTPClient: httpClient})
 
 	if cfg.E2EHooks.Enabled {
 		c.E2ESink = mailer.NewE2ESink(rdb.Client, message.Address{Name: cfg.SMTP.FromName, Email: cfg.SMTP.FromAddr})
@@ -347,8 +350,14 @@ func (c *Container) Close() {
 // application from configuration (idempotent; safe on every replica).
 func (c *Container) buildApplications(ctx context.Context, domains applications.Domains) error {
 	cfg := c.Cfg
+	// The console's client is never an application (MX6, AT-68): a tenant
+	// registering it would turn console users into its browser users.
+	var reserved []string
+	if cfg.Console.Enabled() {
+		reserved = []string{cfg.Console.ClientID}
+	}
 	c.Apps = applications.NewService(postgres.NewApplicationRepository(c.DB), domains, c.Redis, c.Tenants, c.Audit,
-		applications.Config{AllowPlaintext: cfg.App.AllowsPlaintext(), ReservedClients: cfg.IAM.ConsoleAudiences})
+		applications.Config{AllowPlaintext: cfg.App.AllowsPlaintext(), ReservedClients: reserved})
 	c.Auth.Apps = c.Apps
 	c.GRPCAuth.Apps = c.Apps
 	c.Routes = append(c.Routes, handler.NewApplicationHandler(c.Apps))

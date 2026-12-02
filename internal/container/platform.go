@@ -24,9 +24,9 @@ const approvalJWKSPath = "/.well-known/acs-approval-jwks.json"
 // ACS.
 func (c *Container) buildPlatform(context.Context) error {
 	cfg := c.Cfg
-	// Contract C2: only the platform console's tokens, from a passkey
+	// The console's one client (the verifier checks azp), from a passkey
 	// sign-in no older than the platform session.
-	signIn := access.PlatformSignIn{ClientIDs: cfg.Platform.AllowedClients(), MaxAge: cfg.Platform.MaxAge}
+	signIn := access.PlatformSignIn{ClientIDs: []string{cfg.Console.ClientID}, MaxAge: access.DefaultPlatformMaxAge}
 	c.PlatformAuth = &middleware.PlatformAuth{Verifier: c.Verifier, SignIn: signIn, DPoP: c.Auth.DPoP, TrustForwarded: c.Auth.TrustForwarded}
 	reads := platform.New(postgres.NewPlatformRepository(c.DB), c.Platform != nil)
 	if c.ACS == nil {
