@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/razatechofficial/mail-os/domain/access"
 )
 
 // Role is a MailOS platform role (an ACS relation on mailos/platform:global).
@@ -90,6 +92,10 @@ type Permission string
 
 // Permissions (contract C4).
 const (
+	// Operate is the platform context's entry gate (IAM ADR 0001 D12 step
+	// 4, DEC-22: operate = view_overview): without it every platform route
+	// answers 404, before its own permission is asked.
+	Operate          Permission = "operate"
 	ViewOverview     Permission = "view_overview"
 	ViewTenants      Permission = "view_tenants"
 	ManageTenants    Permission = "manage_tenants"
@@ -114,6 +120,7 @@ var Permissions = []struct {
 	Permission Permission
 	Roles      []Role
 }{
+	{Operate, Roles},
 	{ViewOverview, Roles},
 	{ViewTenants, []Role{Owner, Operator, AbuseAnalyst, Support, Auditor}},
 	{ManageTenants, []Role{Operator}},
@@ -153,4 +160,80 @@ func Grants(roles []Role, perm Permission) bool {
 		}
 	}
 	return false
+}
+
+// Class is a platform operation's class in the operation table (IAM ADR
+// 0001 D9, OD-8, MX2): how strong and how recent the sign-in behind the
+// token must be. Platform operations only; the tenant API has its own.
+type Class string
+
+// The platform classes.
+const (
+	ClassRead      Class = "platform_read"
+	ClassWrite     Class = "platform_write"
+	ClassSensitive Class = "platform_sensitive"
+)
+
+// Requirement is a class's minimum acr (by rank) and the oldest sign-in it
+// accepts (auth_time within MaxAge).
+type Requirement struct {
+	ACR    string
+	MaxAge time.Duration
+}
+
+// requirements is the platform part of the operation table, as data:
+// reads phishing-resistant within the 8-hour platform session, writes
+// phishing-resistant within 15 minutes, sensitive operations the IAM's
+// verified AAL3 within 5 minutes. AAL3 fails closed: no weaker sign-in
+// meets it, whatever else holds.
+var requirements = map[Class]Requirement{
+	ClassRead:      {ACR: access.ACRPhishingResistant, MaxAge: 8 * time.Hour},
+	ClassWrite:     {ACR: access.ACRPhishingResistant, MaxAge: 15 * time.Minute},
+	ClassSensitive: {ACR: access.ACRAAL3, MaxAge: 5 * time.Minute},
+}
+
+// RequirementOf is cl's requirement; false for a class not in the table.
+func RequirementOf(cl Class) (Requirement, bool) {
+	r, ok := requirements[cl]
+	return r, ok
+}
+
+// operations maps each platform permission, the operation a route
+// performs, to its class: views read, changes write; key management and
+// template publishing are sensitive (key and secret rotation, content
+// every tenant receives).
+var operations = map[Permission]Class{
+	Operate:          ClassRead,
+	ViewOverview:     ClassRead,
+	ViewTenants:      ClassRead,
+	ViewConnectors:   ClassRead,
+	ViewTemplates:    ClassRead,
+	ViewConfig:       ClassRead,
+	ViewAudit:        ClassRead,
+	ManageTenants:    ClassWrite,
+	StopSend:         ClassWrite,
+	EditTemplates:    ClassWrite,
+	ProposeConfig:    ClassWrite,
+	ApproveConfig:    ClassWrite,
+	VerifyAudit:      ClassWrite,
+	ExportAudit:      ClassWrite,
+	PublishTemplates: ClassSensitive,
+	ManageKeys:       ClassSensitive,
+}
+
+// ClassOf is the class of the operation perm guards; false for a
+// permission outside the table, which is never served.
+func ClassOf(perm Permission) (Class, bool) {
+	cl, ok := operations[perm]
+	return cl, ok
+}
+
+// Met reports whether a sign-in at acr, at authTime, meets r at now: acr
+// by rank, then auth_time within MaxAge (the product is authoritative,
+// NIST SP 800-63B-4 §5.2). No auth_time never meets a MaxAge.
+func (r Requirement) Met(acr string, authTime, now time.Time) bool {
+	if r.ACR == "" || r.MaxAge <= 0 || !access.ACRSatisfies(acr, r.ACR) {
+		return false
+	}
+	return !authTime.IsZero() && now.Sub(authTime) <= r.MaxAge
 }

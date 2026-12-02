@@ -100,12 +100,14 @@ relationships: |-
 assertions:
   assertTrue:
     - mailos/platform:global#view_overview@user:owner
+    - mailos/platform:global#operate@user:owner
     - mailos/platform:global#view_tenants@user:owner
     - mailos/platform:global#view_connectors@user:owner
     - mailos/platform:global#view_templates@user:owner
     - mailos/platform:global#view_config@user:owner
     - mailos/platform:global#view_audit@user:owner
     - mailos/platform:global#view_overview@user:operator
+    - mailos/platform:global#operate@user:operator
     - mailos/platform:global#view_tenants@user:operator
     - mailos/platform:global#manage_tenants@user:operator
     - mailos/platform:global#stop_send@user:operator
@@ -115,26 +117,33 @@ assertions:
     - mailos/platform:global#propose_config@user:operator
     - mailos/platform:global#approve_config@user:operator
     - mailos/platform:global#view_overview@user:template_editor
+    - mailos/platform:global#operate@user:template_editor
     - mailos/platform:global#view_templates@user:template_editor
     - mailos/platform:global#edit_templates@user:template_editor
     - mailos/platform:global#view_overview@user:template_publisher
+    - mailos/platform:global#operate@user:template_publisher
     - mailos/platform:global#view_templates@user:template_publisher
     - mailos/platform:global#publish_templates@user:template_publisher
     - mailos/platform:global#view_overview@user:key_custodian
+    - mailos/platform:global#operate@user:key_custodian
     - mailos/platform:global#view_config@user:key_custodian
     - mailos/platform:global#propose_config@user:key_custodian
     - mailos/platform:global#approve_config@user:key_custodian
     - mailos/platform:global#manage_keys@user:key_custodian
     - mailos/platform:global#view_overview@user:abuse_analyst
+    - mailos/platform:global#operate@user:abuse_analyst
     - mailos/platform:global#view_tenants@user:abuse_analyst
     - mailos/platform:global#stop_send@user:abuse_analyst
     - mailos/platform:global#view_overview@user:support
+    - mailos/platform:global#operate@user:support
     - mailos/platform:global#view_tenants@user:support
     - mailos/platform:global#view_overview@user:log_admin
+    - mailos/platform:global#operate@user:log_admin
     - mailos/platform:global#view_audit@user:log_admin
     - mailos/platform:global#verify_audit@user:log_admin
     - mailos/platform:global#export_audit@user:log_admin
     - mailos/platform:global#view_overview@user:auditor
+    - mailos/platform:global#operate@user:auditor
     - mailos/platform:global#view_tenants@user:auditor
     - mailos/platform:global#view_connectors@user:auditor
     - mailos/platform:global#view_templates@user:auditor
@@ -381,6 +390,7 @@ assertions:
     - mailos/platform:global#export_audit@user:auditor
     # eligible only: nothing
     - mailos/platform:global#view_overview@user:eligible_only
+    - mailos/platform:global#operate@user:eligible_only
     - mailos/platform:global#view_tenants@user:eligible_only
     - mailos/platform:global#manage_tenants@user:eligible_only
     - mailos/platform:global#stop_send@user:eligible_only
@@ -397,6 +407,7 @@ assertions:
     - mailos/platform:global#export_audit@user:eligible_only
     # expired: nothing
     - mailos/platform:global#view_overview@user:expired
+    - mailos/platform:global#operate@user:expired
     - mailos/platform:global#view_tenants@user:expired
     - mailos/platform:global#manage_tenants@user:expired
     - mailos/platform:global#stop_send@user:expired
@@ -411,6 +422,10 @@ assertions:
     - mailos/platform:global#view_audit@user:expired
     - mailos/platform:global#verify_audit@user:expired
     - mailos/platform:global#export_audit@user:expired
+    # operate: a workspace administrator and an IAM platform administrator
+    # without an active MailOS platform role do not enter the platform context
+    - mailos/platform:global#operate@user:ws_admin
+    - mailos/platform:global#operate@user:ws_platform_admin
     # tenant plane, admin: nothing beyond its row
     - mailos/workspace:ws1#manage_roles@user:ws_admin
     # tenant plane, template_editor: nothing beyond its row
