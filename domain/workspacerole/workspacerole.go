@@ -134,6 +134,9 @@ const (
 // Of is the module permission of a route permission ("templates:read" →
 // templates_read).
 func Of(p access.Permission) Permission {
+	if p == access.PermRolesManage {
+		return ManageRoles
+	}
 	return Permission(strings.ReplaceAll(string(p), ":", "_"))
 }
 

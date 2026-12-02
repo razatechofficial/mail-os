@@ -41,6 +41,9 @@ const (
 	PermSettingsRead   Permission = "settings:read"
 	PermSettingsManage Permission = "settings:manage" // four-eyes, retention
 	PermRolesView      Permission = "roles:view"      // the caller's and users' MailOS roles
+	// PermRolesManage is assigning MailOS roles in the workspace (ACS
+	// manage_roles: the workspace's owners and administrators).
+	PermRolesManage Permission = "roles:manage"
 
 	PermMessagesRead    Permission = "messages:read"      // metadata, never bodies
 	PermMessageBodies   Permission = "messages:read_body" // read or export bodies

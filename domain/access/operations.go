@@ -37,8 +37,10 @@ type Requirement struct {
 // sensitivePermissions are the tenant-sensitive class (contract §5):
 // credential, domain and DKIM changes, publishing, reading or exporting
 // message bodies, audit export, the security settings themselves, the
-// applications that decide which clients may send.
+// applications that decide which clients may send, and who holds a
+// MailOS role.
 var sensitivePermissions = map[Permission]bool{
+	PermRolesManage:        true,
 	PermProvidersManage:    true,
 	PermDomainsManage:      true,
 	PermWebhooksManage:     true,
