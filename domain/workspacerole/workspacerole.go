@@ -183,6 +183,22 @@ var Permissions = []struct {
 	{EditRawHTML, []Role{Admin}},
 }
 
+// Checkable reports whether p is a mailos/workspace permission MailOS
+// checks for a person: a role permission or ManageRoles. A route
+// permission outside it (events:dispatch, messages:send_self) is the
+// application registry's and no person holds it.
+func Checkable(p Permission) bool {
+	if p == ManageRoles {
+		return true
+	}
+	for _, row := range Permissions {
+		if row.Permission == p {
+			return true
+		}
+	}
+	return false
+}
+
 // AllPermissions lists every role permission, in the table's order.
 func AllPermissions() []Permission {
 	out := make([]Permission, len(Permissions))
@@ -200,6 +216,27 @@ func Grants(roles []Role, perm Permission) bool {
 		}
 	}
 	return false
+}
+
+// RolesWithin lists the roles whose every permission is among perms, in
+// Roles' order: the roles a person's capabilities amount to, for display
+// (/me's relations). An administrator's capabilities include every
+// role's; a team grant counts like a direct one.
+func RolesWithin(perms []Permission) []Role {
+	var out []Role
+	for _, r := range Roles {
+		all := true
+		for _, p := range PermissionsOf([]Role{r}) {
+			if !slices.Contains(perms, p) {
+				all = false
+				break
+			}
+		}
+		if all {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // PermissionsOf is the role permissions the roles reach, in the table's
