@@ -111,10 +111,15 @@ type provider struct {
 	personas map[string]persona
 	codes    map[string]grant
 	refresh  map[string]grant
+	// sessions are each persona's IdP session (sid): a re-authentication
+	// (prompt=login) keeps it, as the IAM's step-up of a session does; a
+	// plain sign-in starts a new one.
+	sessions map[string]string
 }
 
 func newProvider(iam *fakeiam.IAM) *provider {
-	return &provider{iam: iam, clients: map[string]*client{}, personas: map[string]persona{}, codes: map[string]grant{}, refresh: map[string]grant{}}
+	return &provider{iam: iam, clients: map[string]*client{}, personas: map[string]persona{}, codes: map[string]grant{},
+		refresh: map[string]grant{}, sessions: map[string]string{}}
 }
 
 // add registers a client.
@@ -239,8 +244,13 @@ func (o *provider) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	code := randomToken()
 	o.mu.Lock()
+	sid, ok := o.sessions[q.Get("login_hint")]
+	if !ok || q.Get("prompt") != "login" {
+		sid = uuid.NewString()
+		o.sessions[q.Get("login_hint")] = sid
+	}
 	o.codes[code] = grant{client: cl, p: p, redirectURI: redirect, challenge: q.Get("code_challenge"), nonce: q.Get("nonce"),
-		sid: uuid.NewString(), authTime: auth, expires: time.Now().Add(codeLifetime)}
+		sid: sid, authTime: auth, expires: time.Now().Add(codeLifetime)}
 	o.mu.Unlock()
 	u, _ := url.Parse(redirect)
 	rq := u.Query()
