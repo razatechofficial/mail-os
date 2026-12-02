@@ -1,0 +1,37 @@
+# The server reaches ACS's app gateway over gRPC (mutual TLS) and the
+# IAM's token endpoint directly for its api://acs token (tls_client_auth,
+# which the public ingress cannot carry). ACS's own policy admits
+# namespaces labelled acs/client=true on 9090. ADJUST the namespaces and
+# ports if ACS or the IAM run elsewhere.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mailos-egress-acs
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mailos
+      app.kubernetes.io/component: server
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: acs
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: acs
+      ports:
+        - protocol: TCP
+          port: 9090
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: iam
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: iam
+      ports:
+        - protocol: TCP
+          port: 8443

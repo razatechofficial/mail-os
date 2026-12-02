@@ -20,6 +20,7 @@ resources:
   - metrics-ingress.yaml
   - datastores-egress.yaml
   - iam-egress.yaml
+  - acs-egress.yaml
   - kafka-egress.yaml
   - providers-egress.yaml
 # broker-sample/ is applied on the broker side, not here.
