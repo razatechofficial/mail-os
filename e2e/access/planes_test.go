@@ -2,11 +2,15 @@
 
 package access
 
-// The planes from outside (ADR 0001 §3.3, contract C2-C6): a platform token
-// is refused on every tenant route and a tenant-plane token on every
-// platform route; the IAM's signed attestation activates a platform role in
-// ACS and the guarded routes answer while it is active and stop when it
-// ends or expires; the tenants list carries counts, never a message.
+// The two contexts from outside (IAM ADR 0001 D8, D12): the console's one
+// token in platform context is 404 on every tenant route and in tenant
+// context 404 on every platform route; every other token is 401 on the
+// platform API, the old two-client tokens and another product's console
+// token everywhere. The IAM's signed attestation activates a platform role
+// in ACS: without one (no operate) every platform route is 404, with one
+// the guarded routes answer while it is active and stop when it ends or
+// expires; each route's sign-in is judged by its operation; the tenants
+// list carries counts, never a message.
 
 import (
 	"net/http"
@@ -29,8 +33,8 @@ var platformRoutes = []struct{ method, path string }{
 	{http.MethodGet, "/api/platform/v1/templates/iam.auth.password_reset_requested"},
 }
 
-// A platform token, however privileged its holder, is refused (401) on
-// every /api/v1 route.
+// A platform-context token, however privileged its holder, names no
+// tenant: every /api/v1 route is 404 for it (AT-10), never "all tenants".
 func TestPlatformTokenRefusedOnTenantRoutes(t *testing.T) {
 	sub := uuid.NewString()
 	if s := fx.Env.PlatformRole(t, sub, "platform_owner", "add", 0); s != http.StatusNoContent {
@@ -41,50 +45,78 @@ func TestPlatformTokenRefusedOnTenantRoutes(t *testing.T) {
 	}
 	c := fx.Env.Platform(t, sub)
 	for _, r := range routes() {
-		if res := c.Do(t, r.method, r.path, body(r)); res.Status != http.StatusUnauthorized {
-			t.Errorf("platform token on %s %s = %s, want 401", r.method, r.path, res)
+		if res := c.Do(t, r.method, r.path, body(r)); res.Status != http.StatusNotFound || res.Envelope().Error.Code != "NOT_FOUND" {
+			t.Errorf("platform context on %s %s = %s, want 404", r.method, r.path, res)
 		}
 	}
-	// The platform token does reach its own plane.
+	// The platform token does reach its own context.
 	c.Expect(t, http.StatusOK, http.MethodGet, "/api/platform/v1/tenants", nil)
 }
 
-// Every tenant-plane token is refused (401) on every platform route: a
-// tenant administrator, a service, a delegated token, and platform-audience
-// tokens carrying a tenant or an act.
+// Every platform route refuses a tenant's token: the console's token in
+// tenant context, delegated or not, and a platform-context token carrying a
+// tid are 404 (AT-06); a service, a platform-context token with an act,
+// two audiences, the old two-client tokens (AT-52) and another product's
+// console token (AT-51) are 401.
 func TestTenantTokensRefusedOnPlatformRoutes(t *testing.T) {
 	tenantAdmin := fx.Admin(t)
-	service := fx.Service(t, fx.Env.IAMClient)
-	delegated := fx.As(t, harness.User{Roles: []string{admin}, Extra: map[string]any{"act": map[string]any{"sub": uuid.NewString()}}})
-	platformAud := fx.As(t, harness.User{Roles: []string{admin}, Audience: "mailos-platform"})
 	sub := uuid.NewString()
-	withTenant := fx.Env.NewClient().WithBearer(fx.Env.PlatformToken(t, sub, map[string]any{"tid": fx.TenantID}))
-	withAct := fx.Env.NewClient().WithBearer(fx.Env.PlatformToken(t, sub, map[string]any{"act": map[string]any{"sub": uuid.NewString()}}))
-	twoAudiences := fx.Env.NewClient().WithBearer(fx.Env.PlatformToken(t, sub, map[string]any{"aud": []string{"mailos-platform", "mailos"}}))
-	for name, c := range map[string]*harness.Client{"tenant admin": tenantAdmin, "service": service, "delegated": delegated,
-		"tenant user for the platform audience": platformAud, "platform token with tid": withTenant, "platform token with act": withAct,
-		"platform and tenant audiences": twoAudiences} {
-		for _, r := range platformRoutes {
+	for _, a := range []string{"add", "activate"} {
+		if s := fx.Env.PlatformRole(t, sub, "platform_owner", a, 600); s != http.StatusNoContent {
+			t.Fatalf("%s: %d", a, s)
+		}
+	}
+	platformToken := func(extra map[string]any) *harness.Client {
+		return fx.Env.NewClient().WithBearer(fx.Env.PlatformToken(t, sub, extra))
+	}
+	notFound := map[string]*harness.Client{
+		"tenant admin":            tenantAdmin,
+		"delegated":               fx.As(t, harness.User{Roles: []string{admin}, Extra: map[string]any{"act": map[string]any{"sub": uuid.NewString()}}}),
+		"platform token with tid": platformToken(map[string]any{"tid": fx.TenantID}),
+	}
+	unauthorized := map[string]*harness.Client{
+		"service":                          fx.Service(t, fx.Env.IAMClient),
+		"platform token with act":          platformToken(map[string]any{"act": map[string]any{"sub": uuid.NewString()}}),
+		"console and tenant audiences":     platformToken(map[string]any{"aud": []string{"mailos-console", "mailos"}}),
+		"old platform token":               platformToken(map[string]any{"aud": "mailos-platform", "azp": "mailos-platform-console", "client_id": "mailos-platform-console"}),
+		"old platform audience":            platformToken(map[string]any{"aud": "mailos-platform"}),
+		"old workspace console token":      fx.As(t, harness.User{Roles: []string{admin}, ClientID: "mailos-console", Audience: "mailos"}),
+		"another product's console":        platformToken(map[string]any{"aud": "acs-console-api", "azp": "acs-console-client", "client_id": "acs-console-client"}),
+		"the console for another audience": platformToken(map[string]any{"aud": "acs-console-api"}),
+	}
+	for _, r := range platformRoutes {
+		for name, c := range notFound {
+			if res := c.Do(t, r.method, r.path, nil); res.Status != http.StatusNotFound || res.Envelope().Error.Code != "NOT_FOUND" {
+				t.Errorf("%s on %s %s = %s, want 404", name, r.method, r.path, res)
+			}
+		}
+		for name, c := range unauthorized {
 			if res := c.Do(t, r.method, r.path, nil); res.Status != http.StatusUnauthorized {
 				t.Errorf("%s on %s %s = %s, want 401", name, r.method, r.path, res)
 			}
 		}
 	}
-	// And they keep working on their own plane.
+	// The old two-client tokens and another product's console token are
+	// refused on the tenant API too (AT-51, AT-52).
+	for _, name := range []string{"old platform token", "old workspace console token", "another product's console"} {
+		if res := unauthorized[name].Do(t, http.MethodGet, "/api/v1/me", nil); res.Status != http.StatusUnauthorized {
+			t.Errorf("%s on /api/v1/me = %s, want 401", name, res)
+		}
+	}
+	// And the tenant's token keeps working in its own context.
 	tenantAdmin.Expect(t, http.StatusOK, http.MethodGet, "/api/v1/me", nil)
 }
 
-// The IAM's attestations drive access: no role, 403 with the contract's
-// message; eligible only, still 403; activated, the routes answer and /me
-// shows the role and its end; ended, 403 again; an activation that expires
-// stops answering by itself; an activation for a person not eligible is
-// refused.
+// The IAM's attestations drive access: no role, no operate, so every
+// platform route and /me is 404 (AT-23); eligible only, still 404;
+// activated, the routes answer and /me shows the role and its end; ended,
+// 404 again; an activation that expires stops answering by itself; an
+// activation for a person not eligible is refused.
 func TestAttestationActivatesPlatformRole(t *testing.T) {
 	sub := uuid.NewString()
 	c := fx.Env.Platform(t, sub)
-	res := c.ExpectError(t, http.StatusForbidden, "FORBIDDEN", http.MethodGet, "/api/platform/v1/connectors", nil)
-	if res.Envelope().Error.Message != platformRoleMessage {
-		t.Fatalf("no role message: %s", res)
+	for _, r := range platformRoutes {
+		c.ExpectError(t, http.StatusNotFound, "NOT_FOUND", r.method, r.path, nil)
 	}
 	if s := fx.Env.PlatformRole(t, sub, "platform_operator", "activate", 600); s != http.StatusForbidden {
 		t.Fatalf("activation without eligibility = %d, want 403", s)
@@ -92,7 +124,7 @@ func TestAttestationActivatesPlatformRole(t *testing.T) {
 	if s := fx.Env.PlatformRole(t, sub, "platform_operator", "add", 0); s != http.StatusNoContent {
 		t.Fatalf("eligibility: %d", s)
 	}
-	c.ExpectError(t, http.StatusForbidden, "FORBIDDEN", http.MethodGet, "/api/platform/v1/connectors", nil)
+	c.ExpectError(t, http.StatusNotFound, "NOT_FOUND", http.MethodGet, "/api/platform/v1/connectors", nil)
 	if s := fx.Env.PlatformRole(t, sub, "platform_operator", "activate", 600); s != http.StatusNoContent {
 		t.Fatalf("activation: %d", s)
 	}
@@ -112,6 +144,7 @@ func TestAttestationActivatesPlatformRole(t *testing.T) {
 	if me.Subject != sub || len(me.Roles) != 1 || me.Roles[0].Role != "platform_operator" ||
 		me.Roles[0].ExpiresAt.Before(time.Now().Add(9*time.Minute)) || me.Roles[0].ExpiresAt.After(time.Now().Add(11*time.Minute)) ||
 		len(me.Eligible) != 1 || !strings.Contains(strings.Join(me.Permissions, ","), "manage_tenants") ||
+		!strings.Contains(strings.Join(me.Permissions, ","), "operate") ||
 		strings.Contains(strings.Join(me.Permissions, ","), "manage_keys") {
 		t.Fatalf("me: %+v", me)
 	}
@@ -123,7 +156,7 @@ func TestAttestationActivatesPlatformRole(t *testing.T) {
 	if s := fx.Env.PlatformRole(t, sub, "platform_operator", "end", 0); s != http.StatusNoContent {
 		t.Fatalf("end: %d", s)
 	}
-	c.ExpectError(t, http.StatusForbidden, "FORBIDDEN", http.MethodGet, "/api/platform/v1/connectors", nil)
+	c.ExpectError(t, http.StatusNotFound, "NOT_FOUND", http.MethodGet, "/api/platform/v1/connectors", nil)
 
 	// A short activation answers, then stops answering when it expires.
 	if s := fx.Env.PlatformRole(t, sub, "platform_operator", "activate", 4); s != http.StatusNoContent {
@@ -131,12 +164,9 @@ func TestAttestationActivatesPlatformRole(t *testing.T) {
 	}
 	c.Expect(t, http.StatusOK, http.MethodGet, "/api/platform/v1/connectors", nil)
 	harness.Eventually(t, "the activation expires", 20*time.Second, func() bool {
-		return c.Do(t, http.MethodGet, "/api/platform/v1/connectors", nil).Status == http.StatusForbidden
+		return c.Do(t, http.MethodGet, "/api/platform/v1/connectors", nil).Status == http.StatusNotFound
 	})
-	c.Expect(t, http.StatusOK, http.MethodGet, "/api/platform/v1/me", nil).Decode(t, &me)
-	if len(me.Roles) != 0 || len(me.Permissions) != 0 {
-		t.Fatalf("me after expiry: %+v", me)
-	}
+	c.ExpectError(t, http.StatusNotFound, "NOT_FOUND", http.MethodGet, "/api/platform/v1/me", nil)
 }
 
 // A replayed attestation changes nothing, a forged one is refused, and
@@ -209,12 +239,14 @@ func TestPlatformTenantsAreAggregatesOnly(t *testing.T) {
 	c.ExpectError(t, http.StatusForbidden, "FORBIDDEN", http.MethodGet, "/api/platform/v1/templates", nil)
 }
 
-// The platform sign-in rule (contract C2): the running server accepts only
-// the platform console's tokens (azp), from a passkey sign-in (acr) no
-// older than 8 hours (auth_time). A weak or old sign-in gets 401 with the
-// RFC 9470 challenge, so the console signs in to the platform again; a
-// token for another client is invalid.
-func TestPlatformSignInRule(t *testing.T) {
+// The platform operation table on the running server (IAM ADR 0001 D9,
+// D12 step 5): the platform API's routes are reads, so a phishing-resistant
+// sign-in up to 8 hours old passes; anything weaker or older gets 401 with
+// the RFC 9470 challenge (acr_values phishing-resistant, max_age 28800),
+// only after the permission check passed; a token for another client is
+// invalid. No platform route is of the AAL3 class yet, so AT-36 is the
+// unit tests' (platform_guard_test.go).
+func TestPlatformOperationAssurance(t *testing.T) {
 	sub := uuid.NewString()
 	for _, a := range []string{"add", "activate"} {
 		if s := fx.Env.PlatformRole(t, sub, "platform_auditor", a, 600); s != http.StatusNoContent {
@@ -226,11 +258,13 @@ func TestPlatformSignInRule(t *testing.T) {
 	}
 	with(map[string]any{"auth_time": time.Now().Add(-7 * time.Hour).Unix()}).
 		Expect(t, http.StatusOK, http.MethodGet, "/api/platform/v1/connectors", nil)
+	with(map[string]any{"acr": "urn:iam:acr:aal3"}).Expect(t, http.StatusOK, http.MethodGet, "/api/platform/v1/connectors", nil)
 
 	for name, extra := range map[string]map[string]any{
 		"authenticator app sign-in": {"acr": "urn:iam:acr:mfa", "amr": []string{"otp", "mfa"}},
 		"password sign-in":          {"acr": "urn:iam:acr:password", "amr": []string{"pwd"}},
 		"no acr":                    {"acr": nil},
+		"phrh":                      {"acr": "http://schemas.openid.net/pape/policies/2007/06/phishing-resistant-hardware"},
 		"9-hour-old sign-in":        {"auth_time": time.Now().Add(-9 * time.Hour).Unix()},
 		"no auth_time":              {"auth_time": nil},
 	} {
@@ -244,10 +278,25 @@ func TestPlatformSignInRule(t *testing.T) {
 			}
 		}
 	}
+	// A weak sign-in of a person without the route's permission is 403,
+	// without operate 404: no challenge before the permission check.
+	support := uuid.NewString()
+	for _, a := range []string{"add", "activate"} {
+		if s := fx.Env.PlatformRole(t, support, "platform_support", a, 600); s != http.StatusNoContent {
+			t.Fatalf("support %s: %d", a, s)
+		}
+	}
+	res := fx.Env.NewClient().WithBearer(fx.Env.PlatformToken(t, support, map[string]any{"acr": "urn:iam:acr:mfa"})).
+		ExpectError(t, http.StatusForbidden, "FORBIDDEN", http.MethodGet, "/api/platform/v1/templates", nil)
+	if res.Envelope().Error.Message != platformRoleMessage || strings.Contains(string(res.Body), "view_templates") {
+		t.Fatalf("the 403 names a permission (DEC-21): %s", res)
+	}
+	fx.Env.NewClient().WithBearer(fx.Env.PlatformToken(t, uuid.NewString(), map[string]any{"acr": "urn:iam:acr:mfa"})).
+		ExpectError(t, http.StatusNotFound, "NOT_FOUND", http.MethodGet, "/api/platform/v1/connectors", nil)
 	for name, extra := range map[string]map[string]any{
-		"another platform application": {"azp": "another-platform-app", "client_id": "another-platform-app"},
-		"no azp":                       {"azp": nil},
-		"client_id not its azp":        {"client_id": "another-platform-app"},
+		"another application": {"azp": "another-app", "client_id": "another-app"},
+		"no azp":              {"azp": nil},
+		"client_id not azp":   {"client_id": "another-app"},
 	} {
 		c := with(extra)
 		for _, r := range platformRoutes {
@@ -318,7 +367,7 @@ func TestBreakGlassAttestation(t *testing.T) {
 			t.Errorf("break-glass %s = %s, want 400", name, res)
 		}
 	}
-	c.ExpectError(t, http.StatusForbidden, "FORBIDDEN", http.MethodGet, "/api/platform/v1/connectors", nil)
+	c.ExpectError(t, http.StatusNotFound, "NOT_FOUND", http.MethodGet, "/api/platform/v1/connectors", nil)
 
 	if res := deliver("platform_owner", 55*time.Minute, nil); res.Status != http.StatusNoContent {
 		t.Fatalf("break-glass platform_owner = %s, want 204", res)
