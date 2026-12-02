@@ -8,6 +8,7 @@ import (
 	"github.com/razatechofficial/mail-os/application/tenant"
 	"github.com/razatechofficial/mail-os/domain/access"
 	domaintenant "github.com/razatechofficial/mail-os/domain/tenant"
+	"github.com/razatechofficial/mail-os/domain/workspacerole"
 	apperrors "github.com/razatechofficial/mail-os/pkg/errors"
 	"github.com/razatechofficial/mail-os/pkg/pagination"
 	"github.com/razatechofficial/mail-os/transport/http/middleware"
@@ -22,6 +23,8 @@ import (
 type TenantHandler struct {
 	tenants *tenant.Service
 	repo    tenant.Repository
+	// guard answers /me's capabilities from ACS; set by Mount.
+	guard middleware.Guard
 }
 
 // NewTenantHandler builds the handler.
@@ -31,6 +34,7 @@ func NewTenantHandler(tenants *tenant.Service, repo tenant.Repository) *TenantHa
 
 // Mount registers the routes.
 func (h *TenantHandler) Mount(api *gin.RouterGroup, g middleware.Guard) {
+	h.guard = g
 	api.GET("/me", g.Require(access.PermTemplatesRead), h.Me)
 	api.GET("/organizations", g.Require(access.PermSettingsRead), h.ListOrganizations)
 	api.GET("/organizations/:id", g.Require(access.PermSettingsRead), h.GetOrganization)
@@ -39,21 +43,37 @@ func (h *TenantHandler) Mount(api *gin.RouterGroup, g middleware.Guard) {
 }
 
 type meView struct {
-	Subject     string              `json:"sub"`
-	TenantID    string              `json:"tenant_id"`
-	OrgID       string              `json:"org_id"`
-	Roles       []access.Role       `json:"roles"`
-	Permissions []access.Permission `json:"permissions"`
-	ACR         string              `json:"acr"`
-	AuthTime    time.Time           `json:"auth_time"`
+	Subject  string `json:"sub"`
+	TenantID string `json:"tenant_id"`
+	OrgID    string `json:"org_id"`
+	// Capabilities are the caller's mailos/workspace permissions in ACS
+	// now (DEC-23): the console shows what they allow and never enforces.
+	Capabilities []workspacerole.Permission `json:"capabilities"`
+	// Relations are the workspace roles those capabilities amount to, for
+	// display.
+	Relations []workspacerole.Role `json:"relations"`
+	ACR       string               `json:"acr"`
+	AuthTime  time.Time            `json:"auth_time"`
 }
 
-// Me is GET /me: who the token names and what its roles allow, so the
-// console gates the same matrix the server enforces.
+// Me is GET /me: who the token names and what ACS lets them do in the
+// workspace, so the console reflects the matrix the server enforces.
 func (h *TenantHandler) Me(c *gin.Context) {
 	p := middleware.PrincipalFrom(c)
-	response.OK(c, meView{Subject: p.Subject, TenantID: p.TenantID, OrgID: p.OrgID, Roles: p.Roles,
-		Permissions: access.PermissionsOf(p.Roles), ACR: p.ACR, AuthTime: p.AuthTime})
+	caps, err := h.guard.Capabilities(c)
+	if err != nil {
+		h.guard.RefuseACS(c, err)
+		return
+	}
+	if caps == nil {
+		caps = []workspacerole.Permission{}
+	}
+	rel := workspacerole.RolesWithin(caps)
+	if rel == nil {
+		rel = []workspacerole.Role{}
+	}
+	response.OK(c, meView{Subject: p.Subject, TenantID: p.TenantID, OrgID: p.OrgID, Capabilities: caps, Relations: rel,
+		ACR: p.ACR, AuthTime: p.AuthTime})
 }
 
 type organizationView struct {
