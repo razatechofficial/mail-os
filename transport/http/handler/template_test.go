@@ -67,7 +67,7 @@ func newTemplateAPI(t *testing.T, rawHTML bool) *templateAPI {
 	iam, _ := fakeiam.NewServer(t)
 	settings, audit := &templatetest.Settings{}, &templatetest.Audit{}
 	svc := apptemplate.New(apptemplate.Deps{Repo: templatetest.NewRepository(), Settings: settings, Audit: audit, RawHTMLBlocks: rawHTML})
-	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"}),
+	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudience: fakeiam.ConsoleAudience, ConsoleClientID: fakeiam.ConsoleClient}),
 		DPoP: dpop.NewVerifier(noReplay{}, time.Minute), Tenants: okTenants{}, Audit: noAudit{}}
 	people := &fakeacs.People{}
 	g := middleware.Guard{Workspace: people, Audit: noAudit{}}
