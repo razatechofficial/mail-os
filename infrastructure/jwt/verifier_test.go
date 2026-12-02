@@ -27,7 +27,7 @@ func newVerifier(t *testing.T) (*fakeiam.IAM, *jwt.Verifier) {
 
 func TestUserToken(t *testing.T) {
 	iam, v := newVerifier(t)
-	raw := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_admin", "tenant_admin", "mailos_viewer"}, JKT: "thumb"})
+	raw := iam.UserToken(fakeiam.User{Tenant: tenant, JKT: "thumb"})
 	p, err := v.Principal(context.Background(), raw)
 	if err != nil {
 		t.Fatal(err)
@@ -35,8 +35,28 @@ func TestUserToken(t *testing.T) {
 	if p.Kind != access.KindUser || p.TenantID != tenant || p.ACR != access.ACRMFA || p.DPoPThumbprint != "thumb" || p.AuthTime.IsZero() {
 		t.Fatalf("principal %+v", p)
 	}
-	if len(p.Roles) != 2 || p.Roles[0] != access.RoleAdmin || p.Roles[1] != access.RoleViewer {
-		t.Fatalf("roles %v: IAM roles that are not MailOS roles must be dropped", p.Roles)
+}
+
+// The roles claim is never read (IAM ADR 0001 2b): the same principal
+// with or without it, whatever it names; ACS decides.
+func TestRolesClaimIgnored(t *testing.T) {
+	iam, v := newVerifier(t)
+	with, err := v.Principal(context.Background(), iam.UserToken(fakeiam.User{Subject: "0192f0c4-0000-7000-8000-0000000000aa",
+		Tenant: tenant, Extra: map[string]any{"roles": []string{"mailos_admin", "tenant_admin"}}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	without, err := v.Principal(context.Background(), iam.UserToken(fakeiam.User{Subject: "0192f0c4-0000-7000-8000-0000000000aa", Tenant: tenant}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, perm := range []access.Permission{access.PermTemplatesRead, access.PermProvidersManage} {
+		if with.Can(perm) || without.Can(perm) {
+			t.Fatalf("a console user's token decided %s", perm)
+		}
+	}
+	if with.Subject != without.Subject || with.Kind != without.Kind || with.TenantID != without.TenantID {
+		t.Fatalf("roles changed the principal: %+v %+v", with, without)
 	}
 }
 
@@ -74,7 +94,7 @@ func TestServiceToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Kind != access.KindService || p.ClientID != "mailos-iam" || p.TenantID != tenant || len(p.Roles) != 0 {
+	if p.Kind != access.KindService || p.ClientID != "mailos-iam" || p.TenantID != tenant {
 		t.Fatalf("principal %+v", p)
 	}
 }
@@ -245,7 +265,7 @@ func TestPlanesMatrix(t *testing.T) {
 		{"platform security event", sign(claims("aud", "mailos-platform", "events", map[string]any{})), none},
 		{"no audience", sign(claims("aud", nil)), none},
 
-		{"tenant user", iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_admin"}}), tenantPlane},
+		{"tenant user", iam.UserToken(fakeiam.User{Tenant: tenant}), tenantPlane},
 		{"tenant user, console audience", iam.UserToken(fakeiam.User{Tenant: tenant, Audience: []string{"mailos-console"}}), tenantPlane},
 		{"tenant user with org", iam.UserToken(fakeiam.User{Tenant: tenant, Org: tenant}), tenantPlane},
 		{"service", iam.ServiceToken("mailos-iam", tenant), tenantPlane},
@@ -272,7 +292,7 @@ func TestPlanesMatrix(t *testing.T) {
 		}
 		if perr == nil {
 			if pp.Kind != access.KindPlatform || pp.Subject != person || pp.TenantID != "" || pp.OrgID != "" ||
-				len(pp.Roles) != 0 || pp.Delegated || pp.ClientID != "mailos-platform-console" || pp.ACR != access.ACRPhishingResistant {
+				pp.Delegated || pp.ClientID != "mailos-platform-console" || pp.ACR != access.ACRPhishingResistant {
 				t.Errorf("%s: principal %+v", c.name, pp)
 			}
 		}
@@ -292,7 +312,7 @@ func TestPlatformPrincipalFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	if p.Subject != "0d6f3a7e-5b1c-4c55-9f61-2f8f1c9b6a11" || p.ClientID != "pc" || p.SessionID != "s1" || p.TokenID != "j1" ||
-		p.Email != "ops@example.com" || p.DPoPThumbprint != "thumb" || p.AuthTime.IsZero() || len(p.Roles) != 0 || !p.HasScope("email") {
+		p.Email != "ops@example.com" || p.DPoPThumbprint != "thumb" || p.AuthTime.IsZero() || !p.HasScope("email") {
 		t.Fatalf("principal %+v", p)
 	}
 }

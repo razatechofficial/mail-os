@@ -65,7 +65,7 @@ func newMsgEnv(t *testing.T) msgEnv {
 
 func (e msgEnv) userCtx() context.Context {
 	return access.WithPrincipal(context.Background(), access.Principal{Kind: access.KindUser, Subject: uuid.NewString(),
-		TenantID: e.tenant, Roles: []access.Role{access.RoleAdmin}})
+		TenantID: e.tenant})
 }
 
 func (e msgEnv) raw(t *testing.T, sql string, args ...any) string {

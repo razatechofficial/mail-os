@@ -13,6 +13,8 @@ import (
 
 	"github.com/razatechofficial/mail-os/config"
 	"github.com/razatechofficial/mail-os/domain/access"
+	"github.com/razatechofficial/mail-os/domain/workspacerole"
+	"github.com/razatechofficial/mail-os/internal/testutil/fakeacs"
 	"github.com/razatechofficial/mail-os/pkg/logger"
 	"github.com/razatechofficial/mail-os/transport/http/handler"
 	"github.com/razatechofficial/mail-os/transport/http/middleware"
@@ -29,7 +31,7 @@ func (planeVerifier) Principal(_ context.Context, raw string) (access.Principal,
 	if raw != "tenant" {
 		return access.Principal{}, errRefused
 	}
-	return access.Principal{Kind: access.KindUser, Subject: "u", TenantID: "6f1c3c3e-6a38-4a8f-9a59-2b9d3b6a8a10", Roles: access.Roles,
+	return access.Principal{Kind: access.KindUser, Subject: "u", TenantID: "6f1c3c3e-6a38-4a8f-9a59-2b9d3b6a8a10",
 		ACR: access.ACRMFA, AuthTime: time.Now()}, nil
 }
 
@@ -61,6 +63,7 @@ func planesRouter(t *testing.T) *gin.Engine {
 	v := planeVerifier{}
 	return NewRouter(&config.Config{}, Deps{
 		Auth:         &middleware.Auth{Verifier: v, Tenants: okTenants{}},
+		Guard:        middleware.Guard{Workspace: fakeacs.Holding(workspacerole.Admin)},
 		PlatformAuth: &middleware.PlatformAuth{Verifier: v, SignIn: access.PlatformSignIn{ClientIDs: []string{"pc"}}},
 		Platform:     allPlatformRoutes(),
 		Public:       allPublicRoutes(),
