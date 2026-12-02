@@ -26,7 +26,7 @@ spec:
 # MailOS's client certificate at ACS's app gateway and at the IAM's token
 # endpoint (client credentials for api://acs, tls_client_auth): register
 # the ACS client at the IAM with this subject DN or URI SAN. The server
-# mounts it at /etc/mailos/acs (ACS_CERT_FILE, ACS_KEY_FILE).
+# and the worker mount it at /etc/mailos/acs (ACS_CERT_FILE, ACS_KEY_FILE).
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
