@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/hibiken/asynq"
@@ -26,6 +27,7 @@ import (
 	"github.com/razatechofficial/mail-os/domain/access"
 	domainapp "github.com/razatechofficial/mail-os/domain/application"
 	"github.com/razatechofficial/mail-os/domain/message"
+	"github.com/razatechofficial/mail-os/infrastructure/acs"
 	"github.com/razatechofficial/mail-os/infrastructure/audit"
 	"github.com/razatechofficial/mail-os/infrastructure/cache/redis"
 	"github.com/razatechofficial/mail-os/infrastructure/dnscheck"
@@ -69,6 +71,11 @@ type Container struct {
 	Auth     *middleware.Auth
 	Guard    middleware.Guard
 	GRPCAuth *grpctransport.Auth
+	// ACS is the one ACS client (platform and tenant planes; nil without
+	// ACS_ENDPOINT); Workspace is the tenant plane on it (nil without the
+	// Console application too): without it console users answer 503.
+	ACS       *acs.Client
+	Workspace *acs.Workspace
 	// PlatformAuth and PlatformGuard protect the platform API
 	// (platform.go); PlatformRoutes are its route sets.
 	PlatformAuth   *middleware.PlatformAuth
@@ -233,7 +240,13 @@ func (c *Container) buildCore(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("operation table: %w", err)
 	}
-	c.Guard = middleware.Guard{Operations: ops, Audit: c.Audit}
+	if err := c.buildACS(); err != nil {
+		return err
+	}
+	c.Guard = middleware.Guard{Operations: ops, Tenants: c.Tenants, Audit: c.Audit}
+	if c.Workspace != nil {
+		c.Guard.Workspace = c.Workspace
+	}
 	c.GRPCAuth = &grpctransport.Auth{Verifier: c.Verifier}
 
 	c.Routes = append(c.Routes,
@@ -255,6 +268,32 @@ func (c *Container) buildCore(ctx context.Context) error {
 		}
 		return nil
 	})
+	return nil
+}
+
+// buildACS dials ACS once for both planes. The tenant plane needs the
+// Console application too (product_enablement:<tenant>_<it>); without
+// either, console users answer 503 and nothing falls back to roles.
+func (c *Container) buildACS() error {
+	cfg := c.Cfg
+	if !cfg.ACS.Enabled() {
+		logger.Warn("ACS_ENDPOINT is not set: the platform API and console users' tenant requests answer 503")
+		return nil
+	}
+	client, err := acs.Dial(acs.Config{Endpoint: cfg.ACS.Endpoint, ServerName: cfg.ACS.ServerName, CAFile: cfg.ACS.CAFile,
+		CertFile: cfg.ACS.CertFile, KeyFile: cfg.ACS.KeyFile, TokenURL: cfg.ACS.TokenURL, ClientID: cfg.ACS.ClientID,
+		Insecure: cfg.ACS.Insecure, Timeout: cfg.ACS.Timeout})
+	if err != nil {
+		return fmt.Errorf("acs: %w", err)
+	}
+	c.closers = append(c.closers, func() { _ = client.Close() })
+	c.ACS = client
+	if !cfg.ACS.TenantPlane() {
+		logger.Warn("MAILOS_CONSOLE_APPLICATION_ID is not set: console users' tenant requests answer 503")
+		return nil
+	}
+	c.Workspace = &acs.Workspace{Client: client, Product: strings.ToLower(strings.TrimSpace(cfg.ACS.ConsoleApplicationID)),
+		Tokens: redis.ZedTokens{C: c.Redis}}
 	return nil
 }
 
