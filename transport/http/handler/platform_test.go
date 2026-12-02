@@ -65,7 +65,8 @@ func platformEngine(t *testing.T, items []platform.TenantAggregate) *platformEnv
 	roles := acs.Platform{Client: acs.New(conn, time.Second)}
 	r := gin.New()
 	api := r.Group("/api/platform/v1", func(c *gin.Context) {
-		p := access.Principal{Kind: access.KindPlatform, Subject: platformSubject, Email: "ops@example.com"}
+		p := access.Principal{Kind: access.KindPlatform, Console: true, Subject: platformSubject, Email: "ops@example.com",
+			ACR: access.ACRPhishingResistant, AuthTime: time.Now()}
 		c.Request = c.Request.WithContext(access.WithPrincipal(c.Request.Context(), p))
 	})
 	NewPlatformHandler(platform.New(aggregates{items}, false), roles).MountPlatform(api, middleware.PlatformGuard{ACS: roles})
@@ -83,9 +84,11 @@ func (e *platformEnv) deliver(t *testing.T, claims map[string]any) int {
 // routes answer while the role is active, and /me reports it.
 func TestPlatformRoutesFollowAttestations(t *testing.T) {
 	e := platformEngine(t, nil)
-	if w := do(e.r, http.MethodGet, "/api/platform/v1/tenants", nil); w.Code != http.StatusForbidden ||
-		!strings.Contains(w.Body.String(), middleware.PlatformRoleMessage) {
-		t.Fatalf("no role: %d %s", w.Code, w.Body)
+	// No active role: no operate, so every route, /me too, is an unknown path.
+	for _, path := range []string{"/api/platform/v1/tenants", "/api/platform/v1/me"} {
+		if w := do(e.r, http.MethodGet, path, nil); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "NOT_FOUND") {
+			t.Fatalf("no role %s: %d %s", path, w.Code, w.Body)
+		}
 	}
 	if code := e.deliver(t, map[string]any{"op": platformroles.OpEligibility, "action": "add", "sub": platformSubject,
 		"role": "platform_auditor", "eligibility_id": uuid.NewString()}); code != http.StatusNoContent {
@@ -126,7 +129,7 @@ func TestPlatformRoutesFollowAttestations(t *testing.T) {
 	sort.Strings(d.Permissions)
 	if d.Subject != platformSubject || d.Email != "ops@example.com" || len(d.Roles) != 1 || d.Roles[0].Role != "platform_auditor" ||
 		d.Roles[0].ExpiresAt.Unix() != until || len(d.Eligible) != 1 ||
-		strings.Join(d.Permissions, ",") != "view_audit,view_config,view_connectors,view_overview,view_templates,view_tenants" {
+		strings.Join(d.Permissions, ",") != "operate,view_audit,view_config,view_connectors,view_overview,view_templates,view_tenants" {
 		t.Fatalf("me: %+v", d)
 	}
 	e.acs.SetUnavailable(true)

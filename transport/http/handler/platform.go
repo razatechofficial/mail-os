@@ -21,7 +21,8 @@ type PlatformRoles interface {
 }
 
 // PlatformHandler serves the platform API's reads (contract C6). Each
-// route is guarded by one ACS permission; /me needs only a platform token.
+// route is guarded by one ACS permission after the entry gate operate;
+// /me by operate alone (IAM ADR 0001 D12 step 4).
 type PlatformHandler struct {
 	svc   *platform.Service
 	roles PlatformRoles
@@ -35,7 +36,7 @@ func NewPlatformHandler(svc *platform.Service, roles PlatformRoles) *PlatformHan
 
 // MountPlatform registers the routes on /api/platform/v1.
 func (h *PlatformHandler) MountPlatform(api *gin.RouterGroup, g middleware.PlatformGuard) {
-	api.GET("/me", h.Me)
+	api.GET("/me", g.Require(platformrole.Operate), h.Me)
 	api.GET("/tenants", g.Require(platformrole.ViewTenants), h.Tenants)
 	api.GET("/connectors", g.Require(platformrole.ViewConnectors), h.Connectors)
 	api.GET("/templates", g.Require(platformrole.ViewTemplates), h.Templates)
