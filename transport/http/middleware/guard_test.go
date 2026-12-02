@@ -191,3 +191,26 @@ func TestGuardAsksOnce(t *testing.T) {
 		t.Fatalf("asked %v", asked)
 	}
 }
+
+// A route several permissions reach keeps its first permission's class:
+// GET /me for a workspace administrator holding only manage_roles is a
+// read, not a sensitive operation, so an hour-old sign-in reads it.
+func TestRequireAnyKeepsTheRouteClass(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	p := member(uuid.NewString())
+	p.AuthTime = time.Now().Add(-time.Hour)
+	api := r.Group("/api/v1", func(c *gin.Context) {
+		c.Request = c.Request.WithContext(access.WithPrincipal(c.Request.Context(), p))
+	})
+	g := Guard{Workspace: &fakeacs.Static{Manager: true}}
+	ok := func(c *gin.Context) { c.JSON(200, gin.H{"success": true}) }
+	api.GET("/me", g.RequireAny(access.PermTemplatesRead, access.PermRolesManage), ok)
+	api.PUT("/roles/assignments", g.Require(access.PermRolesManage), ok)
+	if w := send(r, "GET", "/api/v1/me"); w.Code != 200 {
+		t.Fatalf("manage_roles only, /me: %d %s", w.Code, w.Body)
+	}
+	if w := send(r, "PUT", "/api/v1/roles/assignments"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("stale role change: %d %s", w.Code, w.Body)
+	}
+}

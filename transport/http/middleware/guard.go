@@ -56,7 +56,9 @@ type Guard struct {
 // Require is RequireAny with one permission.
 func (g Guard) Require(perm access.Permission) gin.HandlerFunc { return g.RequireAny(perm) }
 
-// RequireAny admits a caller holding any of perms, in D12's order:
+// RequireAny admits a caller holding any of perms, in D12's order (the
+// route's class in the operation table is the first permission's: a read
+// that administrators may also reach stays a read):
 //
 //   - console users ask ACS, in one CheckBulk on mailos/workspace:<tid>,
 //     whether MailOS is enabled there, whether they hold access and the
@@ -98,7 +100,7 @@ func (g Guard) RequireAny(perms ...access.Permission) gin.HandlerFunc {
 			}
 			perm = perms[i]
 		}
-		if !g.assure(c, p, perm) {
+		if !g.assure(c, p, perm, access.ClassOf(perms[0])) {
 			return
 		}
 		if decidedByACS(p) && g.Tenants != nil {
@@ -234,11 +236,10 @@ func (g Guard) RefuseACS(c *gin.Context, err error) { g.refuseACS(c, err) }
 // assure applies the operation table to a console user (D12 step 5);
 // services and spa users are the application registry's. false means the
 // request was answered.
-func (g Guard) assure(c *gin.Context, p access.Principal, perm access.Permission) bool {
+func (g Guard) assure(c *gin.Context, p access.Principal, perm access.Permission, class access.Class) bool {
 	if !decidedByACS(p) {
 		return true
 	}
-	class := access.ClassOf(perm)
 	err := g.Operations.Assure(p, class, g.now())
 	if err == nil {
 		return true
