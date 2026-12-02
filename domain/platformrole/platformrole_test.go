@@ -18,7 +18,13 @@ func TestPermissionsMatchModule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	zed := string(raw)
+	// Only mailos/platform's block: the module also holds the tenant plane
+	// (mailos/workspace, domain/workspacerole).
+	block := regexp.MustCompile(`(?s)definition mailos/platform \{(.*?)\n\}`).FindStringSubmatch(string(raw))
+	if block == nil {
+		t.Fatal("module.zed: no definition mailos/platform")
+	}
+	zed := block[1]
 	for _, r := range Roles {
 		if !regexp.MustCompile(`(?m)^\s*relation ` + r.Relation() + `: user with expiration$`).MatchString(zed) {
 			t.Errorf("module.zed: %s is not an expiring user relation", r)

@@ -11,6 +11,16 @@
 # is spelled out per role: content = view/edit/publish_templates, keys =
 # manage_keys, logs = view/verify/export_audit. Eligibility alone and an
 # expired activation reach nothing.
+#
+# The tenant plane (mailos/workspace, module v2) needs core v4
+# (product_enablement, tenant#manage_products). Workspace ws1 has MailOS
+# enabled and one member per role, a team holding operator, an IAM owner
+# and admin with no MailOS role, a platform admin, a member with no role,
+# a team whose grant was removed and a role holder who is not a member;
+# ws2 has MailOS not enabled. Each role reaches exactly its row of
+# domain/workspacerole (today's rolePermissions); membership and
+# enablement gate every role permission; manage_products reaches
+# manage_roles and nothing else.
 relationships: |-
   mailos/platform:global#eligible_platform_owner@user:owner
   mailos/platform:global#platform_owner@user:owner[expiration:2999-01-01T00:00:00Z]
@@ -48,6 +58,45 @@ relationships: |-
   mailos/platform:global#platform_auditor@user:auditor[expiration:2999-01-01T00:00:00Z]
   mailos/platform:global#eligible_platform_auditor@user:eligible_only
   mailos/platform:global#platform_auditor@user:expired[expiration:2001-01-01T00:00:00Z]
+  tenant:ws1#platform@platform:global
+  platform:global#platform_admin@user:ws_platform_admin
+  product_enablement:ws1_console#tenant@tenant:ws1
+  product_enablement:ws1_console#product@application:console
+  product_enablement:ws1_console#enabled@user:*
+  product_enablement:ws1_console#enabled@service_account:*
+  mailos/workspace:ws1#tenant@tenant:ws1
+  mailos/workspace:ws1#enablement@product_enablement:ws1_console
+  tenant:ws1#owner@user:ws_owner
+  tenant:ws1#admin@user:ws_iam_admin
+  tenant:ws1#member@user:ws_admin
+  mailos/workspace:ws1#admin@user:ws_admin
+  tenant:ws1#member@user:ws_template_editor
+  mailos/workspace:ws1#template_editor@user:ws_template_editor
+  tenant:ws1#member@user:ws_template_publisher
+  mailos/workspace:ws1#template_publisher@user:ws_template_publisher
+  tenant:ws1#member@user:ws_operator
+  mailos/workspace:ws1#operator@user:ws_operator
+  tenant:ws1#member@user:ws_auditor
+  mailos/workspace:ws1#auditor@user:ws_auditor
+  tenant:ws1#member@user:ws_viewer
+  mailos/workspace:ws1#viewer@user:ws_viewer
+  organization:ws1_org#tenant@tenant:ws1
+  team:ws1_team#org@organization:ws1_org
+  team:ws1_team#member@user:ws_team_operator
+  tenant:ws1#member@user:ws_team_operator
+  mailos/workspace:ws1#operator@team:ws1_team#member
+  team:ws1_old_team#org@organization:ws1_org
+  team:ws1_old_team#member@user:ws_team_removed
+  tenant:ws1#member@user:ws_team_removed
+  tenant:ws1#member@user:ws_no_role
+  mailos/workspace:ws1#admin@user:ws_not_member
+  product_enablement:ws2_console#tenant@tenant:ws2
+  product_enablement:ws2_console#product@application:console
+  mailos/workspace:ws2#tenant@tenant:ws2
+  mailos/workspace:ws2#enablement@product_enablement:ws2_console
+  tenant:ws2#owner@user:ws2_owner
+  tenant:ws2#member@user:ws2_admin
+  mailos/workspace:ws2#admin@user:ws2_admin
 assertions:
   assertTrue:
     - mailos/platform:global#view_overview@user:owner
@@ -91,6 +140,141 @@ assertions:
     - mailos/platform:global#view_templates@user:auditor
     - mailos/platform:global#view_config@user:auditor
     - mailos/platform:global#view_audit@user:auditor
+    # tenant plane: each role exactly its permissions (domain/workspacerole)
+    - mailos/workspace:ws1#access@user:ws_admin
+    - mailos/workspace:ws1#templates_read@user:ws_admin
+    - mailos/workspace:ws1#providers_read@user:ws_admin
+    - mailos/workspace:ws1#domains_read@user:ws_admin
+    - mailos/workspace:ws1#webhooks_read@user:ws_admin
+    - mailos/workspace:ws1#settings_read@user:ws_admin
+    - mailos/workspace:ws1#messages_read@user:ws_admin
+    - mailos/workspace:ws1#suppressions_read@user:ws_admin
+    - mailos/workspace:ws1#contacts_read@user:ws_admin
+    - mailos/workspace:ws1#campaigns_read@user:ws_admin
+    - mailos/workspace:ws1#analytics_read@user:ws_admin
+    - mailos/workspace:ws1#applications_read@user:ws_admin
+    - mailos/workspace:ws1#templates_edit@user:ws_admin
+    - mailos/workspace:ws1#templates_publish@user:ws_admin
+    - mailos/workspace:ws1#templates_test@user:ws_admin
+    - mailos/workspace:ws1#templates_delete@user:ws_admin
+    - mailos/workspace:ws1#branding_edit@user:ws_admin
+    - mailos/workspace:ws1#providers_manage@user:ws_admin
+    - mailos/workspace:ws1#providers_test@user:ws_admin
+    - mailos/workspace:ws1#domains_manage@user:ws_admin
+    - mailos/workspace:ws1#webhooks_manage@user:ws_admin
+    - mailos/workspace:ws1#settings_manage@user:ws_admin
+    - mailos/workspace:ws1#roles_view@user:ws_admin
+    - mailos/workspace:ws1#messages_read_body@user:ws_admin
+    - mailos/workspace:ws1#messages_operate@user:ws_admin
+    - mailos/workspace:ws1#messages_send@user:ws_admin
+    - mailos/workspace:ws1#suppressions_manage@user:ws_admin
+    - mailos/workspace:ws1#contacts_manage@user:ws_admin
+    - mailos/workspace:ws1#campaigns_manage@user:ws_admin
+    - mailos/workspace:ws1#applications_manage@user:ws_admin
+    - mailos/workspace:ws1#audit_read@user:ws_admin
+    - mailos/workspace:ws1#audit_export@user:ws_admin
+    - mailos/workspace:ws1#edit_raw_html@user:ws_admin
+    - mailos/workspace:ws1#access@user:ws_template_editor
+    - mailos/workspace:ws1#templates_read@user:ws_template_editor
+    - mailos/workspace:ws1#providers_read@user:ws_template_editor
+    - mailos/workspace:ws1#domains_read@user:ws_template_editor
+    - mailos/workspace:ws1#webhooks_read@user:ws_template_editor
+    - mailos/workspace:ws1#settings_read@user:ws_template_editor
+    - mailos/workspace:ws1#messages_read@user:ws_template_editor
+    - mailos/workspace:ws1#suppressions_read@user:ws_template_editor
+    - mailos/workspace:ws1#contacts_read@user:ws_template_editor
+    - mailos/workspace:ws1#campaigns_read@user:ws_template_editor
+    - mailos/workspace:ws1#analytics_read@user:ws_template_editor
+    - mailos/workspace:ws1#applications_read@user:ws_template_editor
+    - mailos/workspace:ws1#templates_edit@user:ws_template_editor
+    - mailos/workspace:ws1#templates_test@user:ws_template_editor
+    - mailos/workspace:ws1#access@user:ws_template_publisher
+    - mailos/workspace:ws1#templates_read@user:ws_template_publisher
+    - mailos/workspace:ws1#providers_read@user:ws_template_publisher
+    - mailos/workspace:ws1#domains_read@user:ws_template_publisher
+    - mailos/workspace:ws1#webhooks_read@user:ws_template_publisher
+    - mailos/workspace:ws1#settings_read@user:ws_template_publisher
+    - mailos/workspace:ws1#messages_read@user:ws_template_publisher
+    - mailos/workspace:ws1#suppressions_read@user:ws_template_publisher
+    - mailos/workspace:ws1#contacts_read@user:ws_template_publisher
+    - mailos/workspace:ws1#campaigns_read@user:ws_template_publisher
+    - mailos/workspace:ws1#analytics_read@user:ws_template_publisher
+    - mailos/workspace:ws1#applications_read@user:ws_template_publisher
+    - mailos/workspace:ws1#templates_publish@user:ws_template_publisher
+    - mailos/workspace:ws1#templates_test@user:ws_template_publisher
+    - mailos/workspace:ws1#access@user:ws_operator
+    - mailos/workspace:ws1#templates_read@user:ws_operator
+    - mailos/workspace:ws1#providers_read@user:ws_operator
+    - mailos/workspace:ws1#domains_read@user:ws_operator
+    - mailos/workspace:ws1#webhooks_read@user:ws_operator
+    - mailos/workspace:ws1#settings_read@user:ws_operator
+    - mailos/workspace:ws1#messages_read@user:ws_operator
+    - mailos/workspace:ws1#suppressions_read@user:ws_operator
+    - mailos/workspace:ws1#contacts_read@user:ws_operator
+    - mailos/workspace:ws1#campaigns_read@user:ws_operator
+    - mailos/workspace:ws1#analytics_read@user:ws_operator
+    - mailos/workspace:ws1#applications_read@user:ws_operator
+    - mailos/workspace:ws1#messages_operate@user:ws_operator
+    - mailos/workspace:ws1#messages_send@user:ws_operator
+    - mailos/workspace:ws1#messages_read_body@user:ws_operator
+    - mailos/workspace:ws1#suppressions_manage@user:ws_operator
+    - mailos/workspace:ws1#contacts_manage@user:ws_operator
+    - mailos/workspace:ws1#campaigns_manage@user:ws_operator
+    - mailos/workspace:ws1#access@user:ws_auditor
+    - mailos/workspace:ws1#templates_read@user:ws_auditor
+    - mailos/workspace:ws1#providers_read@user:ws_auditor
+    - mailos/workspace:ws1#domains_read@user:ws_auditor
+    - mailos/workspace:ws1#webhooks_read@user:ws_auditor
+    - mailos/workspace:ws1#settings_read@user:ws_auditor
+    - mailos/workspace:ws1#messages_read@user:ws_auditor
+    - mailos/workspace:ws1#suppressions_read@user:ws_auditor
+    - mailos/workspace:ws1#contacts_read@user:ws_auditor
+    - mailos/workspace:ws1#campaigns_read@user:ws_auditor
+    - mailos/workspace:ws1#analytics_read@user:ws_auditor
+    - mailos/workspace:ws1#applications_read@user:ws_auditor
+    - mailos/workspace:ws1#messages_read_body@user:ws_auditor
+    - mailos/workspace:ws1#audit_read@user:ws_auditor
+    - mailos/workspace:ws1#audit_export@user:ws_auditor
+    - mailos/workspace:ws1#access@user:ws_viewer
+    - mailos/workspace:ws1#templates_read@user:ws_viewer
+    - mailos/workspace:ws1#providers_read@user:ws_viewer
+    - mailos/workspace:ws1#domains_read@user:ws_viewer
+    - mailos/workspace:ws1#webhooks_read@user:ws_viewer
+    - mailos/workspace:ws1#settings_read@user:ws_viewer
+    - mailos/workspace:ws1#messages_read@user:ws_viewer
+    - mailos/workspace:ws1#suppressions_read@user:ws_viewer
+    - mailos/workspace:ws1#contacts_read@user:ws_viewer
+    - mailos/workspace:ws1#campaigns_read@user:ws_viewer
+    - mailos/workspace:ws1#analytics_read@user:ws_viewer
+    - mailos/workspace:ws1#applications_read@user:ws_viewer
+    - mailos/workspace:ws1#access@user:ws_team_operator
+    - mailos/workspace:ws1#templates_read@user:ws_team_operator
+    - mailos/workspace:ws1#providers_read@user:ws_team_operator
+    - mailos/workspace:ws1#domains_read@user:ws_team_operator
+    - mailos/workspace:ws1#webhooks_read@user:ws_team_operator
+    - mailos/workspace:ws1#settings_read@user:ws_team_operator
+    - mailos/workspace:ws1#messages_read@user:ws_team_operator
+    - mailos/workspace:ws1#suppressions_read@user:ws_team_operator
+    - mailos/workspace:ws1#contacts_read@user:ws_team_operator
+    - mailos/workspace:ws1#campaigns_read@user:ws_team_operator
+    - mailos/workspace:ws1#analytics_read@user:ws_team_operator
+    - mailos/workspace:ws1#applications_read@user:ws_team_operator
+    - mailos/workspace:ws1#messages_operate@user:ws_team_operator
+    - mailos/workspace:ws1#messages_send@user:ws_team_operator
+    - mailos/workspace:ws1#messages_read_body@user:ws_team_operator
+    - mailos/workspace:ws1#suppressions_manage@user:ws_team_operator
+    - mailos/workspace:ws1#contacts_manage@user:ws_team_operator
+    - mailos/workspace:ws1#campaigns_manage@user:ws_team_operator
+    - mailos/workspace:ws1#manage_roles@user:ws_owner
+    - mailos/workspace:ws1#manage_roles@user:ws_iam_admin
+    - mailos/workspace:ws1#enabled@user:ws_admin
+    - mailos/workspace:ws1#in_workspace@user:ws_admin
+    - mailos/workspace:ws1#enabled@user:ws_viewer
+    - mailos/workspace:ws1#in_workspace@user:ws_viewer
+    - mailos/workspace:ws1#enabled@user:ws_owner
+    - mailos/workspace:ws1#in_workspace@user:ws_owner
+    - mailos/workspace:ws1#enabled@user:ws_no_role
+    - mailos/workspace:ws1#in_workspace@user:ws_no_role
   assertFalse:
     # owner: no keys
     - mailos/platform:global#manage_tenants@user:owner
@@ -227,3 +411,406 @@ assertions:
     - mailos/platform:global#view_audit@user:expired
     - mailos/platform:global#verify_audit@user:expired
     - mailos/platform:global#export_audit@user:expired
+    # tenant plane, admin: nothing beyond its row
+    - mailos/workspace:ws1#manage_roles@user:ws_admin
+    # tenant plane, template_editor: nothing beyond its row
+    - mailos/workspace:ws1#templates_publish@user:ws_template_editor
+    - mailos/workspace:ws1#templates_delete@user:ws_template_editor
+    - mailos/workspace:ws1#branding_edit@user:ws_template_editor
+    - mailos/workspace:ws1#providers_manage@user:ws_template_editor
+    - mailos/workspace:ws1#providers_test@user:ws_template_editor
+    - mailos/workspace:ws1#domains_manage@user:ws_template_editor
+    - mailos/workspace:ws1#webhooks_manage@user:ws_template_editor
+    - mailos/workspace:ws1#settings_manage@user:ws_template_editor
+    - mailos/workspace:ws1#roles_view@user:ws_template_editor
+    - mailos/workspace:ws1#messages_read_body@user:ws_template_editor
+    - mailos/workspace:ws1#messages_operate@user:ws_template_editor
+    - mailos/workspace:ws1#messages_send@user:ws_template_editor
+    - mailos/workspace:ws1#suppressions_manage@user:ws_template_editor
+    - mailos/workspace:ws1#contacts_manage@user:ws_template_editor
+    - mailos/workspace:ws1#campaigns_manage@user:ws_template_editor
+    - mailos/workspace:ws1#applications_manage@user:ws_template_editor
+    - mailos/workspace:ws1#audit_read@user:ws_template_editor
+    - mailos/workspace:ws1#audit_export@user:ws_template_editor
+    - mailos/workspace:ws1#edit_raw_html@user:ws_template_editor
+    - mailos/workspace:ws1#manage_roles@user:ws_template_editor
+    # tenant plane, template_publisher: nothing beyond its row
+    - mailos/workspace:ws1#templates_edit@user:ws_template_publisher
+    - mailos/workspace:ws1#templates_delete@user:ws_template_publisher
+    - mailos/workspace:ws1#branding_edit@user:ws_template_publisher
+    - mailos/workspace:ws1#providers_manage@user:ws_template_publisher
+    - mailos/workspace:ws1#providers_test@user:ws_template_publisher
+    - mailos/workspace:ws1#domains_manage@user:ws_template_publisher
+    - mailos/workspace:ws1#webhooks_manage@user:ws_template_publisher
+    - mailos/workspace:ws1#settings_manage@user:ws_template_publisher
+    - mailos/workspace:ws1#roles_view@user:ws_template_publisher
+    - mailos/workspace:ws1#messages_read_body@user:ws_template_publisher
+    - mailos/workspace:ws1#messages_operate@user:ws_template_publisher
+    - mailos/workspace:ws1#messages_send@user:ws_template_publisher
+    - mailos/workspace:ws1#suppressions_manage@user:ws_template_publisher
+    - mailos/workspace:ws1#contacts_manage@user:ws_template_publisher
+    - mailos/workspace:ws1#campaigns_manage@user:ws_template_publisher
+    - mailos/workspace:ws1#applications_manage@user:ws_template_publisher
+    - mailos/workspace:ws1#audit_read@user:ws_template_publisher
+    - mailos/workspace:ws1#audit_export@user:ws_template_publisher
+    - mailos/workspace:ws1#edit_raw_html@user:ws_template_publisher
+    - mailos/workspace:ws1#manage_roles@user:ws_template_publisher
+    # tenant plane, operator: nothing beyond its row
+    - mailos/workspace:ws1#templates_edit@user:ws_operator
+    - mailos/workspace:ws1#templates_publish@user:ws_operator
+    - mailos/workspace:ws1#templates_test@user:ws_operator
+    - mailos/workspace:ws1#templates_delete@user:ws_operator
+    - mailos/workspace:ws1#branding_edit@user:ws_operator
+    - mailos/workspace:ws1#providers_manage@user:ws_operator
+    - mailos/workspace:ws1#providers_test@user:ws_operator
+    - mailos/workspace:ws1#domains_manage@user:ws_operator
+    - mailos/workspace:ws1#webhooks_manage@user:ws_operator
+    - mailos/workspace:ws1#settings_manage@user:ws_operator
+    - mailos/workspace:ws1#roles_view@user:ws_operator
+    - mailos/workspace:ws1#applications_manage@user:ws_operator
+    - mailos/workspace:ws1#audit_read@user:ws_operator
+    - mailos/workspace:ws1#audit_export@user:ws_operator
+    - mailos/workspace:ws1#edit_raw_html@user:ws_operator
+    - mailos/workspace:ws1#manage_roles@user:ws_operator
+    # tenant plane, auditor: nothing beyond its row
+    - mailos/workspace:ws1#templates_edit@user:ws_auditor
+    - mailos/workspace:ws1#templates_publish@user:ws_auditor
+    - mailos/workspace:ws1#templates_test@user:ws_auditor
+    - mailos/workspace:ws1#templates_delete@user:ws_auditor
+    - mailos/workspace:ws1#branding_edit@user:ws_auditor
+    - mailos/workspace:ws1#providers_manage@user:ws_auditor
+    - mailos/workspace:ws1#providers_test@user:ws_auditor
+    - mailos/workspace:ws1#domains_manage@user:ws_auditor
+    - mailos/workspace:ws1#webhooks_manage@user:ws_auditor
+    - mailos/workspace:ws1#settings_manage@user:ws_auditor
+    - mailos/workspace:ws1#roles_view@user:ws_auditor
+    - mailos/workspace:ws1#messages_operate@user:ws_auditor
+    - mailos/workspace:ws1#messages_send@user:ws_auditor
+    - mailos/workspace:ws1#suppressions_manage@user:ws_auditor
+    - mailos/workspace:ws1#contacts_manage@user:ws_auditor
+    - mailos/workspace:ws1#campaigns_manage@user:ws_auditor
+    - mailos/workspace:ws1#applications_manage@user:ws_auditor
+    - mailos/workspace:ws1#edit_raw_html@user:ws_auditor
+    - mailos/workspace:ws1#manage_roles@user:ws_auditor
+    # tenant plane, viewer: nothing beyond its row
+    - mailos/workspace:ws1#templates_edit@user:ws_viewer
+    - mailos/workspace:ws1#templates_publish@user:ws_viewer
+    - mailos/workspace:ws1#templates_test@user:ws_viewer
+    - mailos/workspace:ws1#templates_delete@user:ws_viewer
+    - mailos/workspace:ws1#branding_edit@user:ws_viewer
+    - mailos/workspace:ws1#providers_manage@user:ws_viewer
+    - mailos/workspace:ws1#providers_test@user:ws_viewer
+    - mailos/workspace:ws1#domains_manage@user:ws_viewer
+    - mailos/workspace:ws1#webhooks_manage@user:ws_viewer
+    - mailos/workspace:ws1#settings_manage@user:ws_viewer
+    - mailos/workspace:ws1#roles_view@user:ws_viewer
+    - mailos/workspace:ws1#messages_read_body@user:ws_viewer
+    - mailos/workspace:ws1#messages_operate@user:ws_viewer
+    - mailos/workspace:ws1#messages_send@user:ws_viewer
+    - mailos/workspace:ws1#suppressions_manage@user:ws_viewer
+    - mailos/workspace:ws1#contacts_manage@user:ws_viewer
+    - mailos/workspace:ws1#campaigns_manage@user:ws_viewer
+    - mailos/workspace:ws1#applications_manage@user:ws_viewer
+    - mailos/workspace:ws1#audit_read@user:ws_viewer
+    - mailos/workspace:ws1#audit_export@user:ws_viewer
+    - mailos/workspace:ws1#edit_raw_html@user:ws_viewer
+    - mailos/workspace:ws1#manage_roles@user:ws_viewer
+    # team operator: the operator row only
+    - mailos/workspace:ws1#templates_edit@user:ws_team_operator
+    - mailos/workspace:ws1#templates_publish@user:ws_team_operator
+    - mailos/workspace:ws1#templates_test@user:ws_team_operator
+    - mailos/workspace:ws1#templates_delete@user:ws_team_operator
+    - mailos/workspace:ws1#branding_edit@user:ws_team_operator
+    - mailos/workspace:ws1#providers_manage@user:ws_team_operator
+    - mailos/workspace:ws1#providers_test@user:ws_team_operator
+    - mailos/workspace:ws1#domains_manage@user:ws_team_operator
+    - mailos/workspace:ws1#webhooks_manage@user:ws_team_operator
+    - mailos/workspace:ws1#settings_manage@user:ws_team_operator
+    - mailos/workspace:ws1#roles_view@user:ws_team_operator
+    - mailos/workspace:ws1#applications_manage@user:ws_team_operator
+    - mailos/workspace:ws1#audit_read@user:ws_team_operator
+    - mailos/workspace:ws1#audit_export@user:ws_team_operator
+    - mailos/workspace:ws1#edit_raw_html@user:ws_team_operator
+    - mailos/workspace:ws1#manage_roles@user:ws_team_operator
+    # IAM owner and admin: manage_roles only, no MailOS role (manage_products is in no role permission)
+    - mailos/workspace:ws1#access@user:ws_owner
+    - mailos/workspace:ws1#templates_read@user:ws_owner
+    - mailos/workspace:ws1#providers_read@user:ws_owner
+    - mailos/workspace:ws1#domains_read@user:ws_owner
+    - mailos/workspace:ws1#webhooks_read@user:ws_owner
+    - mailos/workspace:ws1#settings_read@user:ws_owner
+    - mailos/workspace:ws1#messages_read@user:ws_owner
+    - mailos/workspace:ws1#suppressions_read@user:ws_owner
+    - mailos/workspace:ws1#contacts_read@user:ws_owner
+    - mailos/workspace:ws1#campaigns_read@user:ws_owner
+    - mailos/workspace:ws1#analytics_read@user:ws_owner
+    - mailos/workspace:ws1#applications_read@user:ws_owner
+    - mailos/workspace:ws1#templates_edit@user:ws_owner
+    - mailos/workspace:ws1#templates_publish@user:ws_owner
+    - mailos/workspace:ws1#templates_test@user:ws_owner
+    - mailos/workspace:ws1#templates_delete@user:ws_owner
+    - mailos/workspace:ws1#branding_edit@user:ws_owner
+    - mailos/workspace:ws1#providers_manage@user:ws_owner
+    - mailos/workspace:ws1#providers_test@user:ws_owner
+    - mailos/workspace:ws1#domains_manage@user:ws_owner
+    - mailos/workspace:ws1#webhooks_manage@user:ws_owner
+    - mailos/workspace:ws1#settings_manage@user:ws_owner
+    - mailos/workspace:ws1#roles_view@user:ws_owner
+    - mailos/workspace:ws1#messages_read_body@user:ws_owner
+    - mailos/workspace:ws1#messages_operate@user:ws_owner
+    - mailos/workspace:ws1#messages_send@user:ws_owner
+    - mailos/workspace:ws1#suppressions_manage@user:ws_owner
+    - mailos/workspace:ws1#contacts_manage@user:ws_owner
+    - mailos/workspace:ws1#campaigns_manage@user:ws_owner
+    - mailos/workspace:ws1#applications_manage@user:ws_owner
+    - mailos/workspace:ws1#audit_read@user:ws_owner
+    - mailos/workspace:ws1#audit_export@user:ws_owner
+    - mailos/workspace:ws1#edit_raw_html@user:ws_owner
+    - mailos/workspace:ws1#access@user:ws_iam_admin
+    - mailos/workspace:ws1#templates_read@user:ws_iam_admin
+    - mailos/workspace:ws1#providers_read@user:ws_iam_admin
+    - mailos/workspace:ws1#domains_read@user:ws_iam_admin
+    - mailos/workspace:ws1#webhooks_read@user:ws_iam_admin
+    - mailos/workspace:ws1#settings_read@user:ws_iam_admin
+    - mailos/workspace:ws1#messages_read@user:ws_iam_admin
+    - mailos/workspace:ws1#suppressions_read@user:ws_iam_admin
+    - mailos/workspace:ws1#contacts_read@user:ws_iam_admin
+    - mailos/workspace:ws1#campaigns_read@user:ws_iam_admin
+    - mailos/workspace:ws1#analytics_read@user:ws_iam_admin
+    - mailos/workspace:ws1#applications_read@user:ws_iam_admin
+    - mailos/workspace:ws1#templates_edit@user:ws_iam_admin
+    - mailos/workspace:ws1#templates_publish@user:ws_iam_admin
+    - mailos/workspace:ws1#templates_test@user:ws_iam_admin
+    - mailos/workspace:ws1#templates_delete@user:ws_iam_admin
+    - mailos/workspace:ws1#branding_edit@user:ws_iam_admin
+    - mailos/workspace:ws1#providers_manage@user:ws_iam_admin
+    - mailos/workspace:ws1#providers_test@user:ws_iam_admin
+    - mailos/workspace:ws1#domains_manage@user:ws_iam_admin
+    - mailos/workspace:ws1#webhooks_manage@user:ws_iam_admin
+    - mailos/workspace:ws1#settings_manage@user:ws_iam_admin
+    - mailos/workspace:ws1#roles_view@user:ws_iam_admin
+    - mailos/workspace:ws1#messages_read_body@user:ws_iam_admin
+    - mailos/workspace:ws1#messages_operate@user:ws_iam_admin
+    - mailos/workspace:ws1#messages_send@user:ws_iam_admin
+    - mailos/workspace:ws1#suppressions_manage@user:ws_iam_admin
+    - mailos/workspace:ws1#contacts_manage@user:ws_iam_admin
+    - mailos/workspace:ws1#campaigns_manage@user:ws_iam_admin
+    - mailos/workspace:ws1#applications_manage@user:ws_iam_admin
+    - mailos/workspace:ws1#audit_read@user:ws_iam_admin
+    - mailos/workspace:ws1#audit_export@user:ws_iam_admin
+    - mailos/workspace:ws1#edit_raw_html@user:ws_iam_admin
+    # platform admin: manage_products through the platform arrow, but not a member
+    - mailos/workspace:ws1#access@user:ws_platform_admin
+    - mailos/workspace:ws1#templates_read@user:ws_platform_admin
+    - mailos/workspace:ws1#providers_read@user:ws_platform_admin
+    - mailos/workspace:ws1#domains_read@user:ws_platform_admin
+    - mailos/workspace:ws1#webhooks_read@user:ws_platform_admin
+    - mailos/workspace:ws1#settings_read@user:ws_platform_admin
+    - mailos/workspace:ws1#messages_read@user:ws_platform_admin
+    - mailos/workspace:ws1#suppressions_read@user:ws_platform_admin
+    - mailos/workspace:ws1#contacts_read@user:ws_platform_admin
+    - mailos/workspace:ws1#campaigns_read@user:ws_platform_admin
+    - mailos/workspace:ws1#analytics_read@user:ws_platform_admin
+    - mailos/workspace:ws1#applications_read@user:ws_platform_admin
+    - mailos/workspace:ws1#templates_edit@user:ws_platform_admin
+    - mailos/workspace:ws1#templates_publish@user:ws_platform_admin
+    - mailos/workspace:ws1#templates_test@user:ws_platform_admin
+    - mailos/workspace:ws1#templates_delete@user:ws_platform_admin
+    - mailos/workspace:ws1#branding_edit@user:ws_platform_admin
+    - mailos/workspace:ws1#providers_manage@user:ws_platform_admin
+    - mailos/workspace:ws1#providers_test@user:ws_platform_admin
+    - mailos/workspace:ws1#domains_manage@user:ws_platform_admin
+    - mailos/workspace:ws1#webhooks_manage@user:ws_platform_admin
+    - mailos/workspace:ws1#settings_manage@user:ws_platform_admin
+    - mailos/workspace:ws1#roles_view@user:ws_platform_admin
+    - mailos/workspace:ws1#messages_read_body@user:ws_platform_admin
+    - mailos/workspace:ws1#messages_operate@user:ws_platform_admin
+    - mailos/workspace:ws1#messages_send@user:ws_platform_admin
+    - mailos/workspace:ws1#suppressions_manage@user:ws_platform_admin
+    - mailos/workspace:ws1#contacts_manage@user:ws_platform_admin
+    - mailos/workspace:ws1#campaigns_manage@user:ws_platform_admin
+    - mailos/workspace:ws1#applications_manage@user:ws_platform_admin
+    - mailos/workspace:ws1#audit_read@user:ws_platform_admin
+    - mailos/workspace:ws1#audit_export@user:ws_platform_admin
+    - mailos/workspace:ws1#edit_raw_html@user:ws_platform_admin
+    - mailos/workspace:ws1#manage_roles@user:ws_platform_admin
+    - mailos/workspace:ws1#in_workspace@user:ws_platform_admin
+    # member without a role
+    - mailos/workspace:ws1#access@user:ws_no_role
+    - mailos/workspace:ws1#templates_read@user:ws_no_role
+    - mailos/workspace:ws1#providers_read@user:ws_no_role
+    - mailos/workspace:ws1#domains_read@user:ws_no_role
+    - mailos/workspace:ws1#webhooks_read@user:ws_no_role
+    - mailos/workspace:ws1#settings_read@user:ws_no_role
+    - mailos/workspace:ws1#messages_read@user:ws_no_role
+    - mailos/workspace:ws1#suppressions_read@user:ws_no_role
+    - mailos/workspace:ws1#contacts_read@user:ws_no_role
+    - mailos/workspace:ws1#campaigns_read@user:ws_no_role
+    - mailos/workspace:ws1#analytics_read@user:ws_no_role
+    - mailos/workspace:ws1#applications_read@user:ws_no_role
+    - mailos/workspace:ws1#templates_edit@user:ws_no_role
+    - mailos/workspace:ws1#templates_publish@user:ws_no_role
+    - mailos/workspace:ws1#templates_test@user:ws_no_role
+    - mailos/workspace:ws1#templates_delete@user:ws_no_role
+    - mailos/workspace:ws1#branding_edit@user:ws_no_role
+    - mailos/workspace:ws1#providers_manage@user:ws_no_role
+    - mailos/workspace:ws1#providers_test@user:ws_no_role
+    - mailos/workspace:ws1#domains_manage@user:ws_no_role
+    - mailos/workspace:ws1#webhooks_manage@user:ws_no_role
+    - mailos/workspace:ws1#settings_manage@user:ws_no_role
+    - mailos/workspace:ws1#roles_view@user:ws_no_role
+    - mailos/workspace:ws1#messages_read_body@user:ws_no_role
+    - mailos/workspace:ws1#messages_operate@user:ws_no_role
+    - mailos/workspace:ws1#messages_send@user:ws_no_role
+    - mailos/workspace:ws1#suppressions_manage@user:ws_no_role
+    - mailos/workspace:ws1#contacts_manage@user:ws_no_role
+    - mailos/workspace:ws1#campaigns_manage@user:ws_no_role
+    - mailos/workspace:ws1#applications_manage@user:ws_no_role
+    - mailos/workspace:ws1#audit_read@user:ws_no_role
+    - mailos/workspace:ws1#audit_export@user:ws_no_role
+    - mailos/workspace:ws1#edit_raw_html@user:ws_no_role
+    - mailos/workspace:ws1#manage_roles@user:ws_no_role
+    # team grant removed
+    - mailos/workspace:ws1#access@user:ws_team_removed
+    - mailos/workspace:ws1#templates_read@user:ws_team_removed
+    - mailos/workspace:ws1#providers_read@user:ws_team_removed
+    - mailos/workspace:ws1#domains_read@user:ws_team_removed
+    - mailos/workspace:ws1#webhooks_read@user:ws_team_removed
+    - mailos/workspace:ws1#settings_read@user:ws_team_removed
+    - mailos/workspace:ws1#messages_read@user:ws_team_removed
+    - mailos/workspace:ws1#suppressions_read@user:ws_team_removed
+    - mailos/workspace:ws1#contacts_read@user:ws_team_removed
+    - mailos/workspace:ws1#campaigns_read@user:ws_team_removed
+    - mailos/workspace:ws1#analytics_read@user:ws_team_removed
+    - mailos/workspace:ws1#applications_read@user:ws_team_removed
+    - mailos/workspace:ws1#templates_edit@user:ws_team_removed
+    - mailos/workspace:ws1#templates_publish@user:ws_team_removed
+    - mailos/workspace:ws1#templates_test@user:ws_team_removed
+    - mailos/workspace:ws1#templates_delete@user:ws_team_removed
+    - mailos/workspace:ws1#branding_edit@user:ws_team_removed
+    - mailos/workspace:ws1#providers_manage@user:ws_team_removed
+    - mailos/workspace:ws1#providers_test@user:ws_team_removed
+    - mailos/workspace:ws1#domains_manage@user:ws_team_removed
+    - mailos/workspace:ws1#webhooks_manage@user:ws_team_removed
+    - mailos/workspace:ws1#settings_manage@user:ws_team_removed
+    - mailos/workspace:ws1#roles_view@user:ws_team_removed
+    - mailos/workspace:ws1#messages_read_body@user:ws_team_removed
+    - mailos/workspace:ws1#messages_operate@user:ws_team_removed
+    - mailos/workspace:ws1#messages_send@user:ws_team_removed
+    - mailos/workspace:ws1#suppressions_manage@user:ws_team_removed
+    - mailos/workspace:ws1#contacts_manage@user:ws_team_removed
+    - mailos/workspace:ws1#campaigns_manage@user:ws_team_removed
+    - mailos/workspace:ws1#applications_manage@user:ws_team_removed
+    - mailos/workspace:ws1#audit_read@user:ws_team_removed
+    - mailos/workspace:ws1#audit_export@user:ws_team_removed
+    - mailos/workspace:ws1#edit_raw_html@user:ws_team_removed
+    - mailos/workspace:ws1#manage_roles@user:ws_team_removed
+    # role held but not a member of the workspace
+    - mailos/workspace:ws1#access@user:ws_not_member
+    - mailos/workspace:ws1#templates_read@user:ws_not_member
+    - mailos/workspace:ws1#providers_read@user:ws_not_member
+    - mailos/workspace:ws1#domains_read@user:ws_not_member
+    - mailos/workspace:ws1#webhooks_read@user:ws_not_member
+    - mailos/workspace:ws1#settings_read@user:ws_not_member
+    - mailos/workspace:ws1#messages_read@user:ws_not_member
+    - mailos/workspace:ws1#suppressions_read@user:ws_not_member
+    - mailos/workspace:ws1#contacts_read@user:ws_not_member
+    - mailos/workspace:ws1#campaigns_read@user:ws_not_member
+    - mailos/workspace:ws1#analytics_read@user:ws_not_member
+    - mailos/workspace:ws1#applications_read@user:ws_not_member
+    - mailos/workspace:ws1#templates_edit@user:ws_not_member
+    - mailos/workspace:ws1#templates_publish@user:ws_not_member
+    - mailos/workspace:ws1#templates_test@user:ws_not_member
+    - mailos/workspace:ws1#templates_delete@user:ws_not_member
+    - mailos/workspace:ws1#branding_edit@user:ws_not_member
+    - mailos/workspace:ws1#providers_manage@user:ws_not_member
+    - mailos/workspace:ws1#providers_test@user:ws_not_member
+    - mailos/workspace:ws1#domains_manage@user:ws_not_member
+    - mailos/workspace:ws1#webhooks_manage@user:ws_not_member
+    - mailos/workspace:ws1#settings_manage@user:ws_not_member
+    - mailos/workspace:ws1#roles_view@user:ws_not_member
+    - mailos/workspace:ws1#messages_read_body@user:ws_not_member
+    - mailos/workspace:ws1#messages_operate@user:ws_not_member
+    - mailos/workspace:ws1#messages_send@user:ws_not_member
+    - mailos/workspace:ws1#suppressions_manage@user:ws_not_member
+    - mailos/workspace:ws1#contacts_manage@user:ws_not_member
+    - mailos/workspace:ws1#campaigns_manage@user:ws_not_member
+    - mailos/workspace:ws1#applications_manage@user:ws_not_member
+    - mailos/workspace:ws1#audit_read@user:ws_not_member
+    - mailos/workspace:ws1#audit_export@user:ws_not_member
+    - mailos/workspace:ws1#edit_raw_html@user:ws_not_member
+    - mailos/workspace:ws1#manage_roles@user:ws_not_member
+    - mailos/workspace:ws1#in_workspace@user:ws_not_member
+    # MailOS not enabled for ws2: nothing, not even the owner's manage_roles
+    - mailos/workspace:ws2#access@user:ws2_admin
+    - mailos/workspace:ws2#templates_read@user:ws2_admin
+    - mailos/workspace:ws2#providers_read@user:ws2_admin
+    - mailos/workspace:ws2#domains_read@user:ws2_admin
+    - mailos/workspace:ws2#webhooks_read@user:ws2_admin
+    - mailos/workspace:ws2#settings_read@user:ws2_admin
+    - mailos/workspace:ws2#messages_read@user:ws2_admin
+    - mailos/workspace:ws2#suppressions_read@user:ws2_admin
+    - mailos/workspace:ws2#contacts_read@user:ws2_admin
+    - mailos/workspace:ws2#campaigns_read@user:ws2_admin
+    - mailos/workspace:ws2#analytics_read@user:ws2_admin
+    - mailos/workspace:ws2#applications_read@user:ws2_admin
+    - mailos/workspace:ws2#templates_edit@user:ws2_admin
+    - mailos/workspace:ws2#templates_publish@user:ws2_admin
+    - mailos/workspace:ws2#templates_test@user:ws2_admin
+    - mailos/workspace:ws2#templates_delete@user:ws2_admin
+    - mailos/workspace:ws2#branding_edit@user:ws2_admin
+    - mailos/workspace:ws2#providers_manage@user:ws2_admin
+    - mailos/workspace:ws2#providers_test@user:ws2_admin
+    - mailos/workspace:ws2#domains_manage@user:ws2_admin
+    - mailos/workspace:ws2#webhooks_manage@user:ws2_admin
+    - mailos/workspace:ws2#settings_manage@user:ws2_admin
+    - mailos/workspace:ws2#roles_view@user:ws2_admin
+    - mailos/workspace:ws2#messages_read_body@user:ws2_admin
+    - mailos/workspace:ws2#messages_operate@user:ws2_admin
+    - mailos/workspace:ws2#messages_send@user:ws2_admin
+    - mailos/workspace:ws2#suppressions_manage@user:ws2_admin
+    - mailos/workspace:ws2#contacts_manage@user:ws2_admin
+    - mailos/workspace:ws2#campaigns_manage@user:ws2_admin
+    - mailos/workspace:ws2#applications_manage@user:ws2_admin
+    - mailos/workspace:ws2#audit_read@user:ws2_admin
+    - mailos/workspace:ws2#audit_export@user:ws2_admin
+    - mailos/workspace:ws2#edit_raw_html@user:ws2_admin
+    - mailos/workspace:ws2#enabled@user:ws2_admin
+    - mailos/workspace:ws2#in_workspace@user:ws2_admin
+    - mailos/workspace:ws2#manage_roles@user:ws2_owner
+    - mailos/workspace:ws2#enabled@user:ws2_owner
+    # a ws1 role reaches nothing on ws2
+    - mailos/workspace:ws2#access@user:ws_admin
+    - mailos/workspace:ws2#templates_read@user:ws_admin
+    - mailos/workspace:ws2#providers_read@user:ws_admin
+    - mailos/workspace:ws2#domains_read@user:ws_admin
+    - mailos/workspace:ws2#webhooks_read@user:ws_admin
+    - mailos/workspace:ws2#settings_read@user:ws_admin
+    - mailos/workspace:ws2#messages_read@user:ws_admin
+    - mailos/workspace:ws2#suppressions_read@user:ws_admin
+    - mailos/workspace:ws2#contacts_read@user:ws_admin
+    - mailos/workspace:ws2#campaigns_read@user:ws_admin
+    - mailos/workspace:ws2#analytics_read@user:ws_admin
+    - mailos/workspace:ws2#applications_read@user:ws_admin
+    - mailos/workspace:ws2#templates_edit@user:ws_admin
+    - mailos/workspace:ws2#templates_publish@user:ws_admin
+    - mailos/workspace:ws2#templates_test@user:ws_admin
+    - mailos/workspace:ws2#templates_delete@user:ws_admin
+    - mailos/workspace:ws2#branding_edit@user:ws_admin
+    - mailos/workspace:ws2#providers_manage@user:ws_admin
+    - mailos/workspace:ws2#providers_test@user:ws_admin
+    - mailos/workspace:ws2#domains_manage@user:ws_admin
+    - mailos/workspace:ws2#webhooks_manage@user:ws_admin
+    - mailos/workspace:ws2#settings_manage@user:ws_admin
+    - mailos/workspace:ws2#roles_view@user:ws_admin
+    - mailos/workspace:ws2#messages_read_body@user:ws_admin
+    - mailos/workspace:ws2#messages_operate@user:ws_admin
+    - mailos/workspace:ws2#messages_send@user:ws_admin
+    - mailos/workspace:ws2#suppressions_manage@user:ws_admin
+    - mailos/workspace:ws2#contacts_manage@user:ws_admin
+    - mailos/workspace:ws2#campaigns_manage@user:ws_admin
+    - mailos/workspace:ws2#applications_manage@user:ws_admin
+    - mailos/workspace:ws2#audit_read@user:ws_admin
+    - mailos/workspace:ws2#audit_export@user:ws_admin
+    - mailos/workspace:ws2#edit_raw_html@user:ws_admin
+    - mailos/workspace:ws2#manage_roles@user:ws_admin
