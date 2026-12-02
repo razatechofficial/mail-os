@@ -1952,7 +1952,7 @@
     },
     "/api/v1/me": {
       "get": {
-        "description": "The token's subject and tenant, the caller's capabilities in the workspace (mailos/workspace permissions ACS answers now, e.g. templates_read, manage_roles) and the relations (workspace roles) they amount to, for the console to reflect; the token's roles are never read. 404 when MailOS is not enabled for the workspace, 503 when ACS cannot answer. Permission: `templates:read`.",
+        "description": "The token's subject and tenant, the caller's capabilities in the workspace (mailos/workspace permissions ACS answers now, e.g. templates_read, manage_roles) and the relations (workspace roles) they amount to, for the console to reflect; the token's roles are never read. 404 when MailOS is not enabled for the workspace, 503 when ACS cannot answer. Permission: `templates:read`, or `roles:manage` for a workspace administrator without a MailOS role.",
         "operationId": "get_me",
         "responses": {
           "default": {
@@ -3430,7 +3430,7 @@
         "x-permission": "settings:read"
       },
       "put": {
-        "description": "Audited with before and after. Permission: `settings:manage`. Tenant-sensitive: a sign-in with a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 WWW-Authenticate challenge.",
+        "description": "Body {four_eyes_publish, four_eyes_roles (omitted: unchanged), message_retention_days}. four_eyes_roles has a second administrator approve every MailOS role change. Audited with before and after. Permission: `settings:manage`. Tenant-sensitive: a sign-in with a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 WWW-Authenticate challenge.",
         "operationId": "put_tenant_settings",
         "responses": {
           "default": {
@@ -4102,6 +4102,131 @@
             }
           }
         ]
+      }
+    },
+    "/api/v1/roles/assignments": {
+      "get": {
+        "description": "Who holds which MailOS role in the caller's workspace (ACS mailos/workspace tuples: users and teams), the changes waiting for a second administrator, and whether four eyes is on. Permission: `roles:view` or `roles:manage`.",
+        "operationId": "get_roles_assignments",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List role assignments",
+        "tags": [
+          "roles"
+        ],
+        "x-permission": "roles:view"
+      },
+      "put": {
+        "description": "Grant a MailOS role to a member of the workspace. Body {subject: {type: user|team, id: IAM UUID}, role: admin|template_editor|template_publisher|operator|auditor|viewer}. Written in ACS (mailos/workspace:<tid>) and in effect on the next request. Refused: your own roles (403 CANNOT_SELF_ASSIGN), a person who is not a member of the workspace (422 not_a_member), a grant to a team (422 team_grant_not_supported). With four_eyes_roles on, the change waits for a second administrator: 202 {status: pending, request}; otherwise 200 {status: applied}. Audited workspace_role.granted/revoked/requested with the subject's roles before and after. Permission: `roles:manage` (ACS manage_roles: the workspace's owners and administrators). Tenant-sensitive: a sign-in with a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 WWW-Authenticate challenge.",
+        "operationId": "put_roles_assignments",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Grant a role",
+        "tags": [
+          "roles"
+        ],
+        "x-permission": "roles:manage",
+        "x-step-up": true
+      },
+      "delete": {
+        "description": "Remove a MailOS role (a person's, or a team's existing one). Body {subject: {type: user|team, id: IAM UUID}, role: admin|template_editor|template_publisher|operator|auditor|viewer}. Written in ACS (mailos/workspace:<tid>) and in effect on the next request. Refused: your own roles (403 CANNOT_SELF_ASSIGN), a person who is not a member of the workspace (422 not_a_member), a grant to a team (422 team_grant_not_supported). With four_eyes_roles on, the change waits for a second administrator: 202 {status: pending, request}; otherwise 200 {status: applied}. Audited workspace_role.granted/revoked/requested with the subject's roles before and after. Permission: `roles:manage`. Tenant-sensitive: a sign-in with a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 WWW-Authenticate challenge.",
+        "operationId": "delete_roles_assignments",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Remove a role",
+        "tags": [
+          "roles"
+        ],
+        "x-permission": "roles:manage",
+        "x-step-up": true
+      }
+    },
+    "/api/v1/roles/requests/{id}/approve": {
+      "post": {
+        "description": "A second administrator applies a pending change: never its requester (403 FOUR_EYES_REQUIRED) or the person it changes (403 CANNOT_SELF_ASSIGN); 409 once decided or after 24 h. Audited workspace_role.granted/revoked with approved_by. Permission: `roles:manage`. Tenant-sensitive: a sign-in with a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 WWW-Authenticate challenge.",
+        "operationId": "post_roles_requests_id_approve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Approve a role change",
+        "tags": [
+          "roles"
+        ],
+        "x-permission": "roles:manage",
+        "x-step-up": true
+      }
+    },
+    "/api/v1/roles/requests/{id}/reject": {
+      "post": {
+        "description": "Close a pending change without applying it (its requester may withdraw it). Audited workspace_role.rejected. Permission: `roles:manage`. Tenant-sensitive: a sign-in with a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 WWW-Authenticate challenge.",
+        "operationId": "post_roles_requests_id_reject",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Reject a role change",
+        "tags": [
+          "roles"
+        ],
+        "x-permission": "roles:manage",
+        "x-step-up": true
       }
     },
     "/api/platform/v1/me": {

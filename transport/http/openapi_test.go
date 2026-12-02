@@ -45,6 +45,7 @@ func allRoutes() []Routes {
 		handler.NewSuppressionHandler(nil, nil),
 		handler.NewWebhookHandler(nil, nil),
 		handler.NewAnalyticsHandler(nil),
+		handler.NewWorkspaceRolesHandler(nil),
 	}
 }
 
