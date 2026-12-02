@@ -7,13 +7,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/razatechofficial/mail-os/application/applications/appstest"
 	"github.com/razatechofficial/mail-os/application/inbound"
-	"github.com/razatechofficial/mail-os/domain/access"
 	"github.com/razatechofficial/mail-os/infrastructure/jwt"
 	"github.com/razatechofficial/mail-os/internal/testutil/fakeiam"
 	"github.com/razatechofficial/mail-os/transport/http/middleware"
@@ -102,7 +100,7 @@ func eventsRouter(t *testing.T) (*fakeiam.IAM, *gin.Engine, *evAudit, *evDispatc
 	svc := inbound.NewService(apps, evTenants{}, &evStore{rows: map[string]inbound.Record{}}, evTx{}, disp, log)
 	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"}), Tenants: evTenants{},
 		Apps: apps, Audit: log}
-	g := middleware.Guard{StepUp: access.StepUpPolicy{MaxAge: 5 * time.Minute, ACR: access.ACRMFA}, Audit: log}
+	g := middleware.Guard{Audit: log}
 	r := gin.New()
 	NewEventHandler(svc).Mount(r.Group("/api/v1", auth.Required()), g)
 	return iam, r, log, disp

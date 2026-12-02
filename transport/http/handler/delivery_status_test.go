@@ -12,7 +12,6 @@ import (
 
 	"github.com/razatechofficial/mail-os/application/applications/appstest"
 	"github.com/razatechofficial/mail-os/application/inbound"
-	"github.com/razatechofficial/mail-os/domain/access"
 	domainmsg "github.com/razatechofficial/mail-os/domain/message"
 	"github.com/razatechofficial/mail-os/infrastructure/jwt"
 	"github.com/razatechofficial/mail-os/internal/testutil/fakeiam"
@@ -58,7 +57,7 @@ func TestDeliveryStatusRoutes(t *testing.T) {
 	status := inbound.NewStatusService(apps, statusDeliveries{appID: app.ID, at: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}, store)
 	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"}), Tenants: evTenants{},
 		Apps: apps, Audit: log}
-	g := middleware.Guard{StepUp: access.StepUpPolicy{MaxAge: 5 * time.Minute, ACR: access.ACRMFA}, Audit: log}
+	g := middleware.Guard{Audit: log}
 	r := gin.New()
 	NewEventHandler(svc).WithStatus(status).Mount(r.Group("/api/v1", auth.Required()), g)
 

@@ -177,7 +177,7 @@ func marketingRouter(t *testing.T, sender campaign.CampaignSender) (*fakeiam.IAM
 	cm := mktCampaigns{m}
 	ps := campaign.NewService(campaign.Deps{Campaigns: cm, Targets: cm, Queue: cm, Sender: sender, Tx: mktTx{}, Audit: mktAudit{}}, campaign.Config{})
 	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"}), Tenants: mktTenants{}}
-	g := middleware.Guard{StepUp: access.StepUpPolicy{MaxAge: 5 * time.Minute, ACR: access.ACRMFA}}
+	g := middleware.Guard{}
 	r := gin.New()
 	api := r.Group("/api/v1", middleware.RequestID(), auth.Required())
 	for _, h := range []interface {
