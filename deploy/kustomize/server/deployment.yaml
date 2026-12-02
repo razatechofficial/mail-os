@@ -83,6 +83,15 @@ spec:
             - name: IAM_SERVICE_TENANT_ID
               valueFrom:
                 secretKeyRef: {name: mailos-secrets, key: IAM_SERVICE_TENANT_ID}
+            - name: MAILOS_CONSOLE_CLIENT_ID
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: MAILOS_CONSOLE_CLIENT_ID}
+            - name: MAILOS_CONSOLE_APPLICATION_ID
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: MAILOS_CONSOLE_APPLICATION_ID}
+            - name: ACS_CLIENT_ID
+              valueFrom:
+                secretKeyRef: {name: mailos-secrets, key: ACS_CLIENT_ID}
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef: {name: mailos-secrets, key: REDIS_PASSWORD, optional: true}
@@ -158,6 +167,10 @@ spec:
             - name: trust
               mountPath: /etc/mailos/trust
               readOnly: true
+            # MailOS's client certificate at ACS and the IAM's token endpoint.
+            - name: acs-client
+              mountPath: /etc/mailos/acs
+              readOnly: true
             # Scratch space for large request bodies (multipart spill).
             - name: tmp
               mountPath: /tmp
@@ -172,6 +185,10 @@ spec:
             items:
               - key: ca.crt
                 path: ca.crt
+        - name: acs-client
+          secret:
+            secretName: mailos-acs-client
+            defaultMode: 0440
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
