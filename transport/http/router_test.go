@@ -46,7 +46,7 @@ func (contextVerifier) PlatformPrincipal(_ context.Context, raw string) (access.
 	switch raw {
 	case "platform":
 		return access.Principal{Kind: access.KindPlatform, Console: true, Subject: "0d6f3a7e-5b1c-4c55-9f61-2f8f1c9b6a11", ClientID: "pc",
-			ACR: access.PlatformACR, AuthTime: time.Now()}, nil
+			ACR: access.ACRPhishingResistant, AuthTime: time.Now()}, nil
 	case "tenant":
 		return access.Principal{}, jwt.ErrWrongContext
 	}
@@ -74,7 +74,7 @@ func planesRouter(t *testing.T) *gin.Engine {
 	return NewRouter(&config.Config{}, Deps{
 		Auth:         &middleware.Auth{Verifier: v, Tenants: okTenants{}},
 		Guard:        middleware.Guard{Workspace: fakeacs.Holding(workspacerole.Admin)},
-		PlatformAuth: &middleware.PlatformAuth{Verifier: v, SignIn: access.PlatformSignIn{ClientIDs: []string{"pc"}}},
+		PlatformAuth: &middleware.PlatformAuth{Verifier: v},
 		Platform:     allPlatformRoutes(),
 		Public:       allPublicRoutes(),
 	}, allRoutes()...)

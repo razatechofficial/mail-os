@@ -38,7 +38,7 @@ func guarded(t *testing.T) (*fakeiam.IAM, *fakeacs.ACS, acs.Platform, *gin.Engin
 	log, ran := &auditLog{}, &guardedRan{}
 	g := PlatformGuard{ACS: roles, Audit: log}
 	r := gin.New()
-	pauth := &PlatformAuth{Verifier: consoleVerifier(iam), DPoP: dpop.NewVerifier(noReplay{}, time.Minute), SignIn: consoleSignIn}
+	pauth := &PlatformAuth{Verifier: consoleVerifier(iam), DPoP: dpop.NewVerifier(noReplay{}, time.Minute)}
 	api := r.Group("/api/platform/v1", pauth.Required())
 	ok := func(c *gin.Context) { ran.n++; c.JSON(200, gin.H{"success": true}) }
 	api.GET("/tenants", g.Require(platformrole.ViewTenants), ok)
@@ -139,7 +139,10 @@ func TestPlatformOperationAssurance(t *testing.T) {
 		{"sensitive, phishing-resistant (AT-36)", "POST", "/keys", custodian, fakeiam.PlatformUser{}, access.ACRAAL3, "300"},
 		{"sensitive, aal3 6 min old", "POST", "/keys", custodian, fakeiam.PlatformUser{ACR: access.ACRAAL3, AuthAge: 6 * time.Minute}, access.ACRAAL3, "300"},
 		{"sensitive, phrh", "POST", "/keys", custodian, fakeiam.PlatformUser{
-			ACR: "http://schemas.openid.net/pape/policies/2007/06/phishing-resistant-hardware"}, "", ""},
+			ACR: "http://schemas.openid.net/pape/policies/2007/06/phishing-resistant-hardware"}, access.ACRAAL3, "300"},
+		{"read, phrh", "GET", "/tenants", operator, fakeiam.PlatformUser{
+			ACR: "http://schemas.openid.net/pape/policies/2007/06/phishing-resistant-hardware"}, access.ACRPhishingResistant, "28800"},
+		{"read, unknown acr", "GET", "/tenants", operator, fakeiam.PlatformUser{ACR: "urn:iam:acr:unknown"}, access.ACRPhishingResistant, "28800"},
 	}
 	for _, c := range cases {
 		c.u.Subject = c.sub
@@ -147,11 +150,6 @@ func TestPlatformOperationAssurance(t *testing.T) {
 		w := call(r, c.method, "/api/platform/v1"+c.path, iam.PlatformToken(c.u))
 		ch := w.Header().Get("WWW-Authenticate")
 		switch {
-		case c.name == "sensitive, phrh":
-			// A sign-in the platform rule refuses before any operation.
-			if w.Code != http.StatusUnauthorized || ran.n != before {
-				t.Errorf("%s: %d %s", c.name, w.Code, w.Body)
-			}
 		case c.acr == "":
 			if w.Code != 200 || ran.n != before+1 {
 				t.Errorf("%s: %d %s", c.name, w.Code, w.Body)
@@ -206,7 +204,7 @@ func TestPlatformGuardFailsClosed(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	iam, _ := fakeiam.NewServer(t)
 	r := gin.New()
-	r.Group("/api/platform/v1", (&PlatformAuth{Verifier: consoleVerifier(iam), SignIn: consoleSignIn}).Required()).
+	r.Group("/api/platform/v1", (&PlatformAuth{Verifier: consoleVerifier(iam)}).Required()).
 		GET("/tenants", PlatformGuard{}.Require(platformrole.ViewTenants), func(c *gin.Context) { c.Status(200) })
 	if w := call(r, "GET", "/api/platform/v1/tenants", iam.PlatformToken(fakeiam.PlatformUser{})); w.Code != 503 {
 		t.Fatalf("no ACS: %d", w.Code)
