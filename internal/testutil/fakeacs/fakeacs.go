@@ -11,7 +11,8 @@
 // Tenant scopes (the tenant plane, module v2): a call in a tenant MailOS is
 // not bound in is refused TENANT_MISMATCH, as ACS refuses an app that is
 // not installed in the tenant. Core subjects must be in the tenant
-// (SUBJECT_NOT_IN_TENANT), for checks and writes. App objects are
+// (SUBJECT_NOT_IN_TENANT), for checks, writes and deletes alike (ACS
+// refuses deleting a tuple whose user has left the tenant). App objects are
 // qualified by their tenant, as in ACS, so one tenant never reaches
 // another's. mailos/workspace permissions follow domain/workspacerole's
 // table and the module's gates: a core tenant membership and the IAM's
@@ -642,6 +643,16 @@ func (a *ACS) WriteRelationships(ctx context.Context, req *acsv1.WriteRelationsh
 			}
 			touch = append(touch, x)
 		case acsv1.RelationshipUpdate_OPERATION_DELETE:
+			// As ACS (sc-p14): a tenant-scope delete is refused too when the
+			// subject is no longer in the tenant.
+			if scope != Platform {
+				a.mu.Lock()
+				in := a.inTenant(scope, x.subjectType, x.subjectID, x.subjectRel)
+				a.mu.Unlock()
+				if !in {
+					return nil, refuse(codes.PermissionDenied, ReasonSubjectNotInTenant, "the subject is not in the app's tenant")
+				}
+			}
 			del = append(del, x)
 		default:
 			return nil, refuse(codes.InvalidArgument, "BAD_OPERATION", "touch or delete")
