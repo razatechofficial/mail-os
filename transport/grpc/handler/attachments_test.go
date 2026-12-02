@@ -81,7 +81,7 @@ func newMailClient(t *testing.T) (*fakeiam.IAM, v1.MailServiceClient, *appmsg.Se
 	repo := &msgStore{msgs: map[string]domainmsg.Message{}}
 	svc := appmsg.NewService(appmsg.Deps{Repo: repo, Queue: nopQueue{}, Suppressions: noSuppressions{}, Tenants: msgTenants{},
 		Audit: &auditLog{}}, appmsg.Config{Attachments: attachmentLimits})
-	auth := &grpctransport.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"})}
+	auth := &grpctransport.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudience: fakeiam.ConsoleAudience, ConsoleClientID: fakeiam.ConsoleClient})}
 	srv := grpclib.NewServer(grpclib.ChainUnaryInterceptor(auth.Unary()))
 	v1.RegisterMailServiceServer(srv, &MailService{Messages: svc, Tenants: tenants{}, Workspace: fakeacs.Holding(workspacerole.Operator)})
 	lis := bufconn.Listen(1 << 20)

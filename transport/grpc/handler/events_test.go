@@ -90,7 +90,7 @@ func newClient(t *testing.T) (*fakeiam.IAM, v1.MailServiceClient, *dispatcher, *
 	iam, _ := fakeiam.NewServer(t)
 	disp, log := &dispatcher{}, &auditLog{}
 	svc := inbound.NewService(appstest.New(appstest.Server("iam", tenant, "iam.*")), tenants{}, &store{rows: map[string]inbound.Record{}}, tx{}, disp, log)
-	auth := &grpctransport.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"})}
+	auth := &grpctransport.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudience: fakeiam.ConsoleAudience, ConsoleClientID: fakeiam.ConsoleClient})}
 	srv := grpclib.NewServer(grpclib.ChainUnaryInterceptor(auth.Unary()))
 	v1.RegisterMailServiceServer(srv, mailService{events: NewEventHandler(svc)})
 	lis := bufconn.Listen(1 << 20)
