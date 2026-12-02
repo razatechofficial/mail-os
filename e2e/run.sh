@@ -85,7 +85,8 @@ write_env() {
   local k="$WORK/keys"
   # IAM's tenant is new on every up, as each package's tenant is new on
   # every run: the flows that play IAM publish topic templates into it.
-  uuidgen | tr 'A-Z' 'a-z' > "$k/iam-tenant"
+  # The Go image (CI's golang:*-bookworm) has no uuidgen: the kernel's.
+  { command -v uuidgen >/dev/null && uuidgen || cat /proc/sys/kernel/random/uuid; } | tr 'A-Z' 'a-z' > "$k/iam-tenant"
   cat > "$WORK/server.env" <<EOF
 APP_ENV=e2e
 CONFIG_DIR=$WORK/no-config
