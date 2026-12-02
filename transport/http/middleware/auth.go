@@ -91,6 +91,13 @@ func (a *Auth) Required() gin.HandlerFunc {
 				response.FromError(c, apperrors.Unavailable("the identity provider is unavailable; try again shortly"))
 				return
 			}
+			if errors.Is(err, jwt.ErrWrongContext) {
+				// IAM ADR 0001 D12 step 2: a platform-context token names no
+				// tenant, so no tenant path exists for it (AT-10).
+				logger.SecurityWarn("console token of the platform context on the tenant API", logger.String("route", c.FullPath()))
+				NotFound(c)
+				return
+			}
 			logger.SecurityWarn("access token refused", logger.Err(err), logger.String("route", c.FullPath()))
 			unauthorized(c, "Bearer", "invalid or expired token")
 			return
@@ -127,10 +134,16 @@ func (a *Auth) Required() gin.HandlerFunc {
 
 // resolve applies the application registry to p. A refusal is audited
 // with its reason and answered 403; false means the request was answered.
+// A console token is never an application's. Any other user token must be
+// an application's browser user: a user token of a client that is neither
+// the console nor an application (an old two-client pair, DEC-25) is 401.
 func (a *Auth) resolve(c *gin.Context, p access.Principal) (access.Principal, bool) {
 	ctx := c.Request.Context()
 	var err error
+	isApp := false
 	switch {
+	case p.Console:
+		return p, true
 	case a.Apps == nil && p.IsService():
 		// Without a registry no service is an application (fail closed).
 		err = domainapp.ErrUnknownClient
@@ -138,7 +151,14 @@ func (a *Auth) resolve(c *gin.Context, p access.Principal) (access.Principal, bo
 	case p.IsService():
 		_, p, err = a.Apps.ResolveService(ctx, p)
 	default:
-		_, p, _, err = a.Apps.ResolveBrowser(ctx, p)
+		_, p, isApp, err = a.Apps.ResolveBrowser(ctx, p)
+	}
+	if err == nil && !p.IsService() && !isApp {
+		a.deny(c, "not_console_or_application", "")
+		logger.SecurityWarn("user token of a client that is neither the console nor an application", logger.String("route", c.FullPath()),
+			logger.String("client_id", p.ClientID))
+		unauthorized(c, "Bearer", "invalid or expired token")
+		return p, false
 	}
 	if err == nil {
 		return p, true
@@ -182,6 +202,13 @@ func bearer(h string) (scheme, token string) {
 		}
 	}
 	return "", ""
+}
+
+// NotFound answers 404 with the body of a path that does not exist (IAM
+// ADR 0001 D7): the wrong context, a product not enabled, a resource the
+// caller cannot see. The router answers unknown paths with it too.
+func NotFound(c *gin.Context) {
+	response.FromError(c, apperrors.ErrNotFound)
 }
 
 func unauthorized(c *gin.Context, scheme, message string) {

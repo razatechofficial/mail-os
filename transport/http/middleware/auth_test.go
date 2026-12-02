@@ -85,9 +85,10 @@ func newWorld(t *testing.T) *world {
 	ten, log := &tenants{}, &auditLog{}
 	ws := fakeacs.NewWorkspaces(t)
 	auth := &Auth{
-		Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"}),
-		DPoP:     dpop.NewVerifier(noReplay{}, time.Minute),
-		Tenants:  ten, Audit: log,
+		Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudience: fakeiam.ConsoleAudience,
+			ConsoleClientID: fakeiam.ConsoleClient}),
+		DPoP:    dpop.NewVerifier(noReplay{}, time.Minute),
+		Tenants: ten, Audit: log,
 		Apps: appstest.New(appstest.Server("mailos-iam", tenant, "iam.*"), appstest.Server("core-banking", tenant, "bank.*"), spaApp()),
 	}
 	g := Guard{Workspace: ws.Workspace, Tenants: ten, Audit: log}
@@ -207,6 +208,38 @@ func TestApplicationCallers(t *testing.T) {
 	console := wo.user(fakeiam.User{}, workspacerole.Operator)
 	if w := call(r, "POST", "/api/v1/messages/self", console); w.Code != 403 {
 		t.Fatalf("a console user used self-send: %d", w.Code)
+	}
+}
+
+// IAM ADR 0001 D12 steps 1 and 2 on the tenant API: a console token in
+// platform context is 404 with the body of an unknown path and provisions
+// no tenant (AT-10); a user token of a client that is neither the console
+// nor an application, the old workspace console's (aud mailos), is 401
+// (AT-52, DEC-25); a console token is never resolved as an application's.
+func TestConsoleContextOnTheTenantAPI(t *testing.T) {
+	wo := newWorld(t)
+	iam, r, ten, log := wo.iam, wo.r, wo.ten, wo.log
+	platform := iam.PlatformToken(fakeiam.PlatformUser{})
+	w := call(r, "GET", "/api/v1/templates", platform)
+	if w.Code != http.StatusNotFound || code(w) != "NOT_FOUND" || len(ten.ensured) != 0 {
+		t.Fatalf("platform context on a tenant path: %d %s ensured %v", w.Code, w.Body, ten.ensured)
+	}
+	for name, raw := range map[string]string{
+		"old console, aud mailos":        iam.UserToken(fakeiam.User{Tenant: tenant, ClientID: "old-console", Audience: "mailos"}),
+		"old console, aud its client id": iam.UserToken(fakeiam.User{Tenant: tenant, ClientID: "old-console", Audience: "old-console"}),
+		"old platform token":             iam.PlatformToken(fakeiam.PlatformUser{ClientID: fakeiam.OldPlatformClient, Extra: map[string]any{"aud": fakeiam.OldPlatformAudience}}),
+	} {
+		w := call(r, "GET", "/api/v1/templates", raw)
+		if w.Code != http.StatusUnauthorized || !strings.Contains(w.Header().Get("WWW-Authenticate"), "invalid_token") {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	if !contains(log.reasons, "not_console_or_application") {
+		t.Fatalf("the old console's token was not audited: %v", log.reasons)
+	}
+	console := wo.user(fakeiam.User{}, workspacerole.Viewer)
+	if w := call(r, "GET", "/api/v1/templates", console); w.Code != 200 {
+		t.Fatalf("console user: %d %s", w.Code, w.Body)
 	}
 }
 
