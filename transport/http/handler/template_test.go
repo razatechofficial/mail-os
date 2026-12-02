@@ -10,11 +10,14 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	apptemplate "github.com/razatechofficial/mail-os/application/template"
 	"github.com/razatechofficial/mail-os/application/template/templatetest"
+	"github.com/razatechofficial/mail-os/domain/workspacerole"
 	"github.com/razatechofficial/mail-os/infrastructure/dpop"
 	"github.com/razatechofficial/mail-os/infrastructure/jwt"
+	"github.com/razatechofficial/mail-os/internal/testutil/fakeacs"
 	"github.com/razatechofficial/mail-os/internal/testutil/fakeiam"
 	"github.com/razatechofficial/mail-os/transport/http/middleware"
 )
@@ -52,6 +55,7 @@ func (c *counter) CountWindow(_ context.Context, key string, _ time.Duration) (i
 type templateAPI struct {
 	t        *testing.T
 	iam      *fakeiam.IAM
+	people   *fakeacs.People
 	r        *gin.Engine
 	settings *templatetest.Settings
 	audit    *templatetest.Audit
@@ -65,15 +69,32 @@ func newTemplateAPI(t *testing.T, rawHTML bool) *templateAPI {
 	svc := apptemplate.New(apptemplate.Deps{Repo: templatetest.NewRepository(), Settings: settings, Audit: audit, RawHTMLBlocks: rawHTML})
 	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"}),
 		DPoP: dpop.NewVerifier(noReplay{}, time.Minute), Tenants: okTenants{}, Audit: noAudit{}}
-	g := middleware.Guard{Audit: noAudit{}}
+	people := &fakeacs.People{}
+	g := middleware.Guard{Workspace: people, Audit: noAudit{}}
 	r := gin.New()
 	api := r.Group("/api/v1", middleware.RequestID(), auth.Required())
 	NewTemplateHandler(svc, &counter{n: map[string]int64{}}, TemplateLimits{PreviewPerMinute: 2, TestSendPerHour: 1}).Mount(api, g)
-	return &templateAPI{t: t, iam: iam, r: r, settings: settings, audit: audit}
+	return &templateAPI{t: t, iam: iam, people: people, r: r, settings: settings, audit: audit}
 }
 
+// token mints a token for subject (a new one when "") of tenant and gives
+// them exactly roles (IAM names, mailos_*) in ACS from now on.
 func (a *templateAPI) token(tenant, subject string, roles ...string) string {
-	return a.iam.UserToken(fakeiam.User{Tenant: tenant, Subject: subject, Roles: roles})
+	return a.user(fakeiam.User{Tenant: tenant, Subject: subject}, roles...)
+}
+
+func (a *templateAPI) user(u fakeiam.User, roles ...string) string {
+	if u.Subject == "" {
+		u.Subject = uuid.NewString()
+	}
+	var held []workspacerole.Role
+	for _, r := range roles {
+		if role, ok := workspacerole.FromIAMRole(r); ok {
+			held = append(held, role)
+		}
+	}
+	a.people.Set(u.Tenant, u.Subject, held...)
+	return a.iam.UserToken(u)
 }
 
 type envelope struct {
@@ -164,12 +185,13 @@ func TestTemplateRolesAndStepUp(t *testing.T) {
 
 	publish := map[string]any{"locale": "en", "revision": 1}
 	a.expect("POST", "/api/v1/templates/"+id+"/publish", ed, publish, 403, "FORBIDDEN")
-	stale := a.iam.UserToken(fakeiam.User{Tenant: tenantA, Subject: publisherID, Roles: []string{"mailos_template_publisher"}, AuthAge: 10 * time.Minute})
+	stale := a.user(fakeiam.User{Tenant: tenantA, Subject: publisherID, AuthAge: 10 * time.Minute}, "mailos_template_publisher")
 	a.expect("POST", "/api/v1/templates/"+id+"/publish", stale, publish, 401, "INSUFFICIENT_USER_AUTHENTICATION")
 
 	a.settings.FourEyes = true
 	ownAdmin := a.token(tenantA, editorID, "mailos_admin")
 	a.expect("POST", "/api/v1/templates/"+id+"/publish", ownAdmin, publish, 403, "FOUR_EYES_REQUIRED")
+	ed = a.token(tenantA, editorID, "mailos_template_editor") // back to an editor in ACS
 	a.expect("POST", "/api/v1/templates/"+id+"/publish", pub, map[string]any{"locale": "en", "revision": 7}, 409, "CONFLICT")
 	env = a.expect("POST", "/api/v1/templates/"+id+"/publish", pub, publish, 201, "")
 	v := decode[map[string]any](t, env.Data)
