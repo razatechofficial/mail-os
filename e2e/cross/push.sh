@@ -5,7 +5,7 @@
 # committed HEAD (git archive); the two MailOS worktrees are copied as they
 # are on disk, so a change can be tried before it is committed.
 #
-#   IAM_SERVER_SRC   default: the IAM server's p10 worktree (iam-init console, the console flag)
+#   IAM_SERVER_SRC   default: the IAM server's release worktree (release/single-console)
 #   IAM_CONSOLE_SRC  default: the IAM console's orgpicker worktree (hosted sign-in, workspace picker)
 #   ACS_SRC          default: the ACS sc-p14 worktree (core v4)
 #   MAILOS_CONSOLE_SRC default: the MailOS console's sc-p34 worktree (one sign-in)
@@ -15,7 +15,7 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 PROD=$(cd "$ROOT/../../../../.." && pwd)
-IAM_SERVER_SRC=${IAM_SERVER_SRC:-$PROD/iam/server/.claude/worktrees/p10}
+IAM_SERVER_SRC=${IAM_SERVER_SRC:-$PROD/iam/server/.claude/worktrees/release}
 IAM_CONSOLE_SRC=${IAM_CONSOLE_SRC:-$PROD/iam/client/.claude/worktrees/orgpicker}
 ACS_SRC=${ACS_SRC:-$PROD/acs/server/.claude/worktrees/sc-p14}
 MAILOS_CONSOLE_SRC=${MAILOS_CONSOLE_SRC:-$PROD/mailOS/client/.claude/worktrees/sc-p34}
