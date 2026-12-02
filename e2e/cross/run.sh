@@ -127,7 +127,7 @@ up() {
 console_app() {
   "${DC[@]}" exec -T iam bash -c 'set -a; . /secrets/env/iam.env; set +a
     export MAILOS_CONSOLE_URL=http://localhost:27685 MAILOS_CONSOLE_CLIENT_SECRET="$(cat /secrets/iam/mailos-console.secret)"
-    /work/bin/init console --product mailos --json > /work/mailos-console.out && sed -n "/^{/,\$p" /work/mailos-console.out > /work/mailos-console.json'
+    /work/bin/init console --product mailos --json > /work/mailos-console.out && sed -n "/^{\$/,/^}\$/p" /work/mailos-console.out > /work/mailos-console.json'
   cp "$CROSS_HOME/work/iam/mailos-console.json" "$CROSS_HOME/work/state/mailos-console.json"
   echo "MailOS Console application registered (unflagged)"
 }
