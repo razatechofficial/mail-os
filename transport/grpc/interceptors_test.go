@@ -36,7 +36,7 @@ func TestStatusCarriesValidationFields(t *testing.T) {
 
 func TestUnaryAuth(t *testing.T) {
 	iam, _ := fakeiam.NewServer(t)
-	a := &Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"})}
+	a := &Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudience: fakeiam.ConsoleAudience, ConsoleClientID: fakeiam.ConsoleClient})}
 	var got access.Principal
 	h := func(ctx context.Context, _ any) (any, error) { got, _ = access.FromContext(ctx); return "ok", nil }
 	info := &grpclib.UnaryServerInfo{FullMethod: "/mailos.v1.MailService/DispatchEvent"}
@@ -74,8 +74,8 @@ func TestUnaryAuthRefusesApplicationUserTokens(t *testing.T) {
 	tenant := "6f1c3c3e-6a38-4a8f-9a59-2b9d3b6a8a10"
 	spa := appstest.Server("portal-web", tenant, "verify-email")
 	spa.Kind = domainapp.KindSPA
-	a := &Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudiences: []string{"mailos-console"}}),
-		Apps: appstest.New(spa)}
+	a := &Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudience: fakeiam.ConsoleAudience,
+		ConsoleClientID: fakeiam.ConsoleClient}), Apps: appstest.New(spa)}
 	info := &grpclib.UnaryServerInfo{FullMethod: "/mailos.v1.MailService/SendEmail"}
 	h := func(context.Context, any) (any, error) { return "ok", nil }
 	call := func(tok string) error {
@@ -90,5 +90,15 @@ func TestUnaryAuthRefusesApplicationUserTokens(t *testing.T) {
 	}
 	if err := call(iam.UserToken(fakeiam.User{Tenant: tenant})); err != nil {
 		t.Fatalf("console user: %v", err)
+	}
+	// IAM ADR 0001 D12 steps 1 and 2: the console's platform-context token
+	// names no tenant (NotFound); a user token of a client that is neither
+	// the console nor an application, the old console's, is refused (AT-52).
+	if err := call(iam.PlatformToken(fakeiam.PlatformUser{})); status.Code(err) != codes.NotFound {
+		t.Fatalf("platform context over gRPC: %v", err)
+	}
+	old := iam.UserToken(fakeiam.User{Tenant: tenant, ClientID: "old-console", Audience: "mailos", Roles: []string{"mailos_admin"}})
+	if err := call(old); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("old console token over gRPC: %v", err)
 	}
 }

@@ -84,10 +84,22 @@ func (a *Auth) authenticate(ctx context.Context, method string) (context.Context
 		if errors.Is(err, jwt.ErrUnavailable) {
 			return nil, status.Error(codes.Unavailable, "the identity provider is unavailable")
 		}
+		if errors.Is(err, jwt.ErrWrongContext) {
+			// A platform-context console token names no tenant (IAM ADR
+			// 0001 D12 step 2): nothing here exists for it.
+			logger.SecurityWarn("grpc console token of the platform context", logger.String("method", method))
+			return nil, status.Error(codes.NotFound, "not found")
+		}
 		logger.SecurityWarn("grpc token refused", logger.String("method", method), logger.Err(err))
 		return nil, status.Error(codes.Unauthenticated, "invalid or expired token")
 	}
-	if !p.IsService() && a.Apps != nil {
+	// A user token is the console's or an application's browser user's;
+	// only the console's is accepted over gRPC. A user token of any other
+	// client (an old two-client pair, DEC-25) is refused.
+	if !p.IsService() && !p.Console {
+		if a.Apps == nil {
+			return nil, status.Error(codes.Unauthenticated, "invalid or expired token")
+		}
 		_, _, isApp, err := a.Apps.ResolveBrowser(ctx, p)
 		if err != nil && domainapp.Reason(err) == "" {
 			return nil, Status(err)
@@ -97,6 +109,9 @@ func (a *Auth) authenticate(ctx context.Context, method string) (context.Context
 				logger.String("client_id", p.ClientID))
 			return nil, status.Error(codes.PermissionDenied, "an application's user token is not accepted over gRPC")
 		}
+		logger.SecurityWarn("grpc user token of a client that is neither the console nor an application", logger.String("method", method),
+			logger.String("client_id", p.ClientID))
+		return nil, status.Error(codes.Unauthenticated, "invalid or expired token")
 	}
 	return access.WithPrincipal(ctx, p), nil
 }
