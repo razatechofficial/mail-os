@@ -39,9 +39,8 @@
 // for ACS (grant_type client_credentials, resource api://acs; no client
 // authentication: the real IAM binds it to the client's certificate).
 //
-// With -oidc-client-id and/or -platform-oidc-client-id (and the mint
-// routes) it is also an OIDC provider for the consoles' Playwright suites:
-// see oidc.go.
+// With -oidc-client-id (and the mint routes) it is also an OIDC provider
+// for the MailOS console's Playwright suite: see oidc.go.
 package main
 
 import (
@@ -74,14 +73,10 @@ func main() {
 	issuer := flag.String("issuer", "", "issuer origin (default http://<addr>)")
 	mintFile := flag.String("mint-token-file", "", "file holding the bearer token for the /test mint routes; unset disables them")
 	allowRemote := flag.Bool("allow-remote", false, "listen on a non-loopback address")
-	oidcClient := flag.String("oidc-client-id", "", "serve the OIDC provider routes for this confidential client (needs -mint-token-file)")
+	oidcClient := flag.String("oidc-client-id", "", "serve the OIDC provider routes for the MailOS console's one confidential client (needs -mint-token-file)")
 	oidcSecretFile := flag.String("oidc-client-secret-file", "", "file holding the OIDC client's secret")
 	oidcRedirects := flag.String("oidc-redirect-uris", "", "comma-separated redirect URIs registered for the OIDC client")
 	oidcLogout := flag.String("oidc-post-logout-uris", "", "comma-separated post-logout redirect URIs")
-	platformClient := flag.String("platform-oidc-client-id", "", "serve the OIDC provider routes for this platform console client (platform_web; needs -mint-token-file)")
-	platformSecretFile := flag.String("platform-oidc-client-secret-file", "", "file holding the platform console client's secret")
-	platformRedirects := flag.String("platform-oidc-redirect-uris", "", "comma-separated redirect URIs of the platform console client")
-	platformLogout := flag.String("platform-oidc-post-logout-uris", "", "comma-separated post-logout redirect URIs of the platform console client")
 	acsClient := flag.String("acs-client-id", "", "issue this client tokens for api://acs (client credentials)")
 	mailosURL := flag.String("mailos-url", "", "MailOS origin /test/platform/roles delivers attestations to")
 	acsControl := flag.String("acs-control", "", "the fake ACS's control endpoint (http://host:port): users' workspaces, memberships and roles")
@@ -143,21 +138,15 @@ func main() {
 			pim := &pim{iam: f, mailos: strings.TrimRight(*mailosURL, "/"), records: map[string]string{}}
 			mux.HandleFunc("POST /test/platform/roles", m.guard(pim.deliver))
 		}
-		if *oidcClient != "" || *platformClient != "" {
+		if *oidcClient != "" {
 			oidc = newProvider(f)
 			oidc.acs = bridge
-			if *oidcClient != "" {
-				oidc.add(&client{id: *oidcClient, secret: readSecret(*oidcSecretFile, "-oidc-client-secret-file"),
-					redirects: splitList(*oidcRedirects), logoutURIs: splitList(*oidcLogout)})
-			}
-			if *platformClient != "" {
-				oidc.add(&client{id: *platformClient, secret: readSecret(*platformSecretFile, "-platform-oidc-client-secret-file"),
-					redirects: splitList(*platformRedirects), logoutURIs: splitList(*platformLogout), platform: true})
-			}
+			oidc.add(&client{id: *oidcClient, secret: readSecret(*oidcSecretFile, "-oidc-client-secret-file"),
+				redirects: splitList(*oidcRedirects), logoutURIs: splitList(*oidcLogout)})
 			oidc.mount(mux, m)
 		}
-	} else if *oidcClient != "" || *platformClient != "" || *mailosURL != "" {
-		log.Fatalf("fakeiam: -oidc-client-id, -platform-oidc-client-id and -mailos-url need -mint-token-file")
+	} else if *oidcClient != "" || *mailosURL != "" {
+		log.Fatalf("fakeiam: -oidc-client-id and -mailos-url need -mint-token-file")
 	}
 
 	srv := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}

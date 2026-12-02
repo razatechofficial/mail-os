@@ -2,34 +2,31 @@
 
 package main
 
-// OIDC provider mode (-oidc-client-id, -platform-oidc-client-id): enough of
-// IAM's authorization server for the MailOS consoles' BFFs to sign in
-// through it in their Playwright suites. It is deterministic: the user is
-// the persona registered for the login_hint (POST /test/oidc/users, behind
-// the mint token), with no login page. Authorization Code with PKCE (S256
-// only), exact redirect URIs, one-time codes, rotating refresh tokens,
-// userinfo, revocation, IAM's step-up route and an empty workspace list.
+// OIDC provider mode (-oidc-client-id): enough of IAM's authorization
+// server for the MailOS console's BFF to sign in through it in its
+// Playwright suite. It is deterministic: the user is the persona registered
+// for the login_hint (POST /test/oidc/users, behind the mint token), with no
+// login page. Authorization Code with PKCE (S256 only), exact redirect
+// URIs, one-time codes, rotating refresh tokens, revocation and logout.
 //
-// Two kinds of client, as the IAM has (contract C1, C2):
-//
-//   - the tenant console's (-oidc-client-id): personas with a tid; access
-//     tokens for aud "mailos" with tid and org_id (no roles: the persona's
-//     roles are put in the fake ACS with -acs-control);
-//   - the platform console's (-platform-oidc-client-id, kind platform_web):
-//     only personas registered with "platform": true (no tid) sign in, a
-//     workspace member gets error=access_denied; the authorization request
-//     must name resource=mailos-platform (invalid_target otherwise, and the
-//     tenant client may not name it); access tokens are platform tokens
-//     (aud mailos-platform, no tid, org_id, act or roles), the id_token has
-//     no tid, and refreshed tokens keep that shape.
+// One client, the MailOS console's (IAM ADR 0001 D2): it signs in
+// workspace members and platform accounts alike. The authorization request
+// must name resource=mailos-console and nothing else (invalid_target
+// otherwise); the context is the persona's: a workspace member's tokens
+// carry its tid, a platform account's ("platform": true) none (a
+// persona's roles go to the fake ACS with -acs-control, never into a
+// token). Access
+// tokens are console tokens (aud exactly mailos-console, azp the client);
+// the id_token's aud is the client. Switching workspace is a new
+// authorization: re-register the persona with another tid first. The IAM
+// is no audience of a console token, so /oauth/userinfo and the IAM API
+// refuse it (401 invalid_token), as the IAM does (D10 item 5).
 //
 //	GET  /oauth/authorize                       302 to redirect_uri?code&state&iss
 //	POST /oauth/token                           authorization_code | refresh_token
-//	GET  /oauth/userinfo                        the persona's profile
+//	GET  /oauth/userinfo                        401 for a console token
 //	POST /oauth/revoke                          200 (RFC 7009)
 //	GET  /oauth/logout                          302 to post_logout_redirect_uri
-//	POST /api/v1/auth/step-up                   {"mfa_code":"000000"} -> {"access_token","expires_in"}
-//	GET  /api/v1/oauth/clients/{id}/switchable-workspaces
 //	POST /test/oidc/users                       {"login_hint","sub","tid","org_id","roles","tenant_role","acr","email","name","auth_age_seconds","platform"}
 
 import (
@@ -71,24 +68,17 @@ type persona struct {
 	Email          string   `json:"email"`
 	Name           string   `json:"name"`
 	AuthAgeSeconds int64    `json:"auth_age_seconds"`
-	// Platform marks a platform account (no tenant): the only persona the
-	// platform console's client signs in.
+	// Platform marks a platform account: its tokens carry no tenant.
 	Platform bool `json:"platform"`
 }
 
-// client is one registered OIDC client.
+// client is the console's OIDC client.
 type client struct {
 	id         string
 	secret     []byte
 	redirects  []string
 	logoutURIs []string
-	// platform is a platform_web client (the platform console).
-	platform bool
 }
-
-// platformOnlyDescription is the IAM's refusal of a workspace member at a
-// platform application (contract C1).
-const platformOnlyDescription = "only platform administrator accounts sign in to platform applications"
 
 type grant struct {
 	client      *client
@@ -131,10 +121,8 @@ func (o *provider) mount(mux *http.ServeMux, m *minter) {
 	mux.HandleFunc("GET /oauth/userinfo", o.userinfo)
 	mux.HandleFunc("POST /oauth/revoke", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("GET /oauth/logout", o.logout)
-	mux.HandleFunc("POST /api/v1/auth/step-up", o.stepUp)
-	mux.HandleFunc("GET /api/v1/oauth/clients/{id}/switchable-workspaces", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"workspaces": []any{}})
-	})
+	// The IAM API: a console token names no IAM audience.
+	mux.HandleFunc("/api/v1/", o.iamAPI)
 	mux.HandleFunc("POST /test/oidc/users", m.guard(o.register))
 }
 
@@ -214,13 +202,8 @@ func (o *provider) authorize(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_request", "response_type code, state and an S256 code_challenge are required")
 		return
 	}
-	platformResource := slices.Contains(q["resource"], fakeiam.PlatformAudience)
-	if cl.platform && (!platformResource || len(q["resource"]) != 1) {
-		o.redirectError(w, r, redirect, q.Get("state"), "invalid_target", "a platform application requests resource=mailos-platform only")
-		return
-	}
-	if !cl.platform && platformResource {
-		o.redirectError(w, r, redirect, q.Get("state"), "invalid_target", "only a platform application may request a platform resource")
+	if len(q["resource"]) != 1 || q.Get("resource") != fakeiam.ConsoleAudience {
+		o.redirectError(w, r, redirect, q.Get("state"), "invalid_target", "the console requests resource="+fakeiam.ConsoleAudience+" only")
 		return
 	}
 	o.mu.Lock()
@@ -228,14 +211,6 @@ func (o *provider) authorize(w http.ResponseWriter, r *http.Request) {
 	o.mu.Unlock()
 	if !ok {
 		oauthError(w, http.StatusBadRequest, "invalid_request", "no persona is registered for this login_hint")
-		return
-	}
-	if cl.platform != p.Platform {
-		desc := platformOnlyDescription
-		if !cl.platform {
-			desc = "a platform account has no workspace to sign in to"
-		}
-		o.redirectError(w, r, redirect, q.Get("state"), "access_denied", desc)
 		return
 	}
 	auth := time.Now().Add(-time.Duration(p.AuthAgeSeconds) * time.Second)
@@ -334,13 +309,16 @@ func (o *provider) token(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// accessToken is a console token in the persona's context: aud exactly
+// the console audience, azp the client; a tid in tenant context only.
 func (o *provider) accessToken(cl *client, p persona, authTime time.Time, sid string) string {
-	if cl != nil && cl.platform {
+	if p.Platform {
 		return o.iam.PlatformToken(fakeiam.PlatformUser{Subject: p.Subject, ACR: p.ACR, AuthAge: max(time.Since(authTime), time.Second),
 			ClientID: cl.id, Email: p.Email, Extra: map[string]any{"sid": sid}})
 	}
 	return o.iam.UserToken(fakeiam.User{Subject: p.Subject, Tenant: p.Tenant, Org: p.Org, ACR: p.ACR,
-		AuthAge: max(time.Since(authTime), time.Second), Extra: map[string]any{"sid": sid, "email": p.Email}})
+		AuthAge: max(time.Since(authTime), time.Second), ClientID: cl.id, Audience: fakeiam.ConsoleAudience,
+		Extra: map[string]any{"sid": sid, "email": p.Email}})
 }
 
 func (o *provider) idToken(g grant) string {
@@ -350,7 +328,7 @@ func (o *provider) idToken(g grant) string {
 		acr = "urn:iam:acr:mfa"
 	}
 	claims := map[string]any{
-		"iss": o.iam.Issuer, "sub": g.p.Subject, "aud": g.client.id, "iat": now.Unix(), "exp": now.Add(tokenTTL).Unix(),
+		"iss": o.iam.Issuer, "sub": g.p.Subject, "aud": g.client.id, "azp": g.client.id, "iat": now.Unix(), "exp": now.Add(tokenTTL).Unix(),
 		"auth_time": g.authTime.Unix(), "acr": acr, "amr": []string{"pwd", "otp"}, "sid": g.sid,
 		"email": g.p.Email, "email_verified": true, "name": g.p.Name,
 	}
@@ -405,24 +383,27 @@ func (o *provider) personaOf(claims map[string]any) (persona, bool) {
 	return persona{}, false
 }
 
+// userinfo refuses a console token: its aud is the MailOS API alone, not
+// the IAM (IAM ADR 0001 D10 item 5, AT-50).
 func (o *provider) userinfo(w http.ResponseWriter, r *http.Request) {
+	o.iamAPI(w, r)
+}
+
+// iamAPI answers the IAM's own APIs as the IAM does for a token whose aud
+// does not name the issuer: 401 invalid_token (RFC 6750 §3).
+func (o *provider) iamAPI(w http.ResponseWriter, r *http.Request) {
 	claims, err := o.bearer(r)
-	if err != nil {
-		oauthError(w, http.StatusUnauthorized, "invalid_token", err.Error())
-		return
+	if err == nil {
+		aud, _ := claims["aud"].(string)
+		list, _ := claims["aud"].([]any)
+		if aud == o.iam.Issuer || slices.Contains(list, any(o.iam.Issuer)) {
+			err = errors.New("this fake IAM serves no API")
+		} else {
+			err = errors.New("the token's audience is not the IAM")
+		}
 	}
-	p, ok := o.personaOf(claims)
-	if !ok {
-		oauthError(w, http.StatusUnauthorized, "invalid_token", "unknown subject")
-		return
-	}
-	given, family, _ := strings.Cut(p.Name, " ")
-	info := map[string]any{"sub": p.Subject, "email": p.Email, "email_verified": true, "name": p.Name,
-		"given_name": given, "family_name": family, "preferred_username": p.Email}
-	if !p.Platform {
-		info["tid"], info["org_id"] = p.Tenant, p.Org
-	}
-	writeJSON(w, http.StatusOK, info)
+	w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+	oauthError(w, http.StatusUnauthorized, "invalid_token", err.Error())
 }
 
 func (o *provider) logout(w http.ResponseWriter, r *http.Request) {
@@ -432,35 +413,6 @@ func (o *provider) logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, target, http.StatusFound)
-}
-
-// stepUp is IAM's POST /api/v1/auth/step-up: a fresh access token for the
-// bearer's user when the authenticator code is right.
-func (o *provider) stepUp(w http.ResponseWriter, r *http.Request) {
-	claims, err := o.bearer(r)
-	if err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "UNAUTHORIZED", "message": err.Error()}})
-		return
-	}
-	var body struct {
-		Password string `json:"password"`
-		MFACode  string `json:"mfa_code"`
-	}
-	if !decode(w, r, &body) {
-		return
-	}
-	if subtle.ConstantTimeCompare([]byte(body.MFACode), []byte(stepUpCode)) != 1 {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "INVALID_MFA_CODE", "message": "The code is not right"}})
-		return
-	}
-	p, ok := o.personaOf(claims)
-	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "UNAUTHORIZED", "message": "unknown subject"}})
-		return
-	}
-	sid, _ := claims["sid"].(string)
-	clientID, _ := claims["client_id"].(string)
-	writeJSON(w, http.StatusOK, map[string]any{"access_token": o.accessToken(o.clients[clientID], p, time.Now(), sid), "expires_in": int(tokenTTL.Seconds())})
 }
 
 func (o *provider) clientList() []*client {
