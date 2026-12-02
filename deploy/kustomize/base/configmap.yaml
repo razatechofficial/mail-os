@@ -53,16 +53,42 @@ data:
   REDIS_TLS: "true"
   REDIS_TLS_CA_FILE: /etc/mailos/trust/ca.crt
 
-  # ADJUST: the IAM origin (RFC 8414 issuer). IAM_SERVICE_CLIENT_ID and
-  # IAM_SERVICE_TENANT_ID: Secret mailos-secrets. Set IAM_CONSOLE_AUDIENCES
-  # (the console's OAuth client IDs) and IAM_CA_FILE where they apply.
-  IAM_ISSUER: https://iam.averox.com
+  # ADJUST: the IAM origin (RFC 8414 issuer). IAM_SERVICE_CLIENT_ID,
+  # IAM_SERVICE_TENANT_ID and the console's MAILOS_CONSOLE_CLIENT_ID:
+  # Secret mailos-secrets. Set IAM_CA_FILE where it applies.
+  IAM_ISSUER: https://iam.example.com
   IAM_AUDIENCE: mailos
   IAM_SERVICE_TOPICS: "iam.*"
+  # The console's one OIDC client's tokens name exactly this audience.
+  MAILOS_CONSOLE_RESOURCE: mailos-console
 
-  # ACS (the platform API) is off until ACS_ENDPOINT is set. Turning it on
-  # needs ACS_ENDPOINT, ACS_TOKEN_URL, ACS_CLIENT_ID, ACS_CERT_FILE,
-  # ACS_KEY_FILE, ACS_CA_FILE and PLATFORM_CLIENT_IDS, and an egress rule.
+  # ACS decides every platform request and every console user's workspace
+  # request; production refuses to start without ACS_ENDPOINT and
+  # MAILOS_CONSOLE_APPLICATION_ID (Secret mailos-secrets, with ACS_CLIENT_ID).
+  # ADJUST: the app gateway (Service acs in namespace acs, gRPC 9090; its
+  # ingress admits namespaces labelled acs/client=true, namespace.yaml) and
+  # the IAM's token endpoint for the client credentials (tls_client_auth:
+  # the IAM itself, not the public ingress, which ends TLS). The client
+  # certificate is Secret mailos-acs-client (certificate.yaml); the CA
+  # bundle verifies ACS and the IAM.
+  ACS_ENDPOINT: acs.acs.svc.cluster.local:9090
+  ACS_SERVER_NAME: acs.acs.svc
+  ACS_CA_FILE: /etc/mailos/trust/ca.crt
+  ACS_CERT_FILE: /etc/mailos/acs/tls.crt
+  ACS_KEY_FILE: /etc/mailos/acs/tls.key
+  ACS_TOKEN_URL: https://iam.iam.svc.cluster.local:8443/oauth/token
+  ACS_TIMEOUT: 3s
+
+  # Tenant assurance (the operation table's tenant rows). Step-up for the
+  # sensitive class: acr at least STEP_UP_ACR within STEP_UP_MAX_AGE.
+  STEP_UP_ACR: urn:iam:acr:mfa
+  STEP_UP_MAX_AGE: 5m
+  # Floor of every tenant read and write: empty is none. Set
+  # urn:iam:acr:mfa only once the IAM's access policy for the console
+  # requires MFA in every enabled workspace (else password-only members get
+  # 401). TENANT_MAX_AGE: 0 or 1h to 24h (the console's session limit).
+  TENANT_ACR_FLOOR: ""
+  TENANT_MAX_AGE: 0s
 
   KEY_MANAGER_PROVIDER: software
   RATE_LIMIT_ENABLED: "true"
