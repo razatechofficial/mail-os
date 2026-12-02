@@ -23,10 +23,12 @@ import (
 	"github.com/razatechofficial/mail-os/application/smtpcred"
 	apptemplate "github.com/razatechofficial/mail-os/application/template"
 	"github.com/razatechofficial/mail-os/application/tenant"
+	"github.com/razatechofficial/mail-os/application/workspaceroles"
 	"github.com/razatechofficial/mail-os/config"
 	"github.com/razatechofficial/mail-os/domain/access"
 	domainapp "github.com/razatechofficial/mail-os/domain/application"
 	"github.com/razatechofficial/mail-os/domain/message"
+	"github.com/razatechofficial/mail-os/domain/workspacerole"
 	"github.com/razatechofficial/mail-os/infrastructure/acs"
 	"github.com/razatechofficial/mail-os/infrastructure/audit"
 	"github.com/razatechofficial/mail-os/infrastructure/cache/redis"
@@ -251,6 +253,8 @@ func (c *Container) buildCore(ctx context.Context) error {
 
 	c.Routes = append(c.Routes,
 		handler.NewTenantHandler(c.Tenants, c.TenantRepo),
+		handler.NewWorkspaceRolesHandler(workspaceroles.NewService(c.roleStore(), postgres.NewWorkspaceRoleRequestRepository(c.DB),
+			c.Tenants, c.Audit)),
 		handler.NewAuditLogHandler(auditlog.NewService(c.AuditRepo, c.Audit)),
 	)
 	c.Tasks = append(c.Tasks, func(s *worker.Server) error {
@@ -295,6 +299,30 @@ func (c *Container) buildACS() error {
 	c.Workspace = &acs.Workspace{Client: client, Product: strings.ToLower(strings.TrimSpace(cfg.ACS.ConsoleApplicationID)),
 		Tokens: redis.ZedTokens{C: c.Redis}}
 	return nil
+}
+
+// roleStore is the tenant plane the role-assignment API writes to. Without
+// it every call answers 503 (the guard refuses console users first).
+func (c *Container) roleStore() workspaceroles.Store {
+	if c.Workspace == nil {
+		return noTenantPlane{}
+	}
+	return c.Workspace
+}
+
+// noTenantPlane is ACS not configured: nothing is read or written.
+type noTenantPlane struct{}
+
+func (noTenantPlane) Holdings(context.Context, string) ([]acs.RoleHolding, error) {
+	return nil, acs.ErrUnavailable
+}
+
+func (noTenantPlane) WriteRoles(context.Context, string, []acs.RoleHolding, []acs.RoleHolding, string) (string, error) {
+	return "", acs.ErrUnavailable
+}
+
+func (noTenantPlane) DecideEach(context.Context, string, string, []workspacerole.Permission) ([]bool, error) {
+	return nil, acs.ErrUnavailable
 }
 
 // Ready checks Postgres and Redis.
