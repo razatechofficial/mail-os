@@ -50,8 +50,6 @@ import (
 )
 
 const (
-	// StepUpCode is the authenticator code the step-up route accepts.
-	stepUpCode   = "000000"
 	codeLifetime = time.Minute
 	tokenTTL     = 10 * time.Minute
 )
@@ -425,6 +423,11 @@ func (o *provider) logout(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_request", "post_logout_redirect_uri is not registered")
 		return
 	}
+	// RP-initiated logout ends the browser's IdP session: the next
+	// authorization without a login_hint signs nobody in.
+	o.mu.Lock()
+	o.session = ""
+	o.mu.Unlock()
 	http.Redirect(w, r, target, http.StatusFound)
 }
 
