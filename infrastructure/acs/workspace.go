@@ -119,6 +119,19 @@ func (w *Workspace) Decide(ctx context.Context, tenant, subject string, perm wor
 	return got[0], nil
 }
 
+// DecideEach answers, in one CheckBulk with whether MailOS is enabled
+// there, whether subject has each of perms in the workspace (the guard
+// asks access and the route's permissions together).
+func (w *Workspace) DecideEach(ctx context.Context, tenant, subject string, perms []workspacerole.Permission) ([]bool, error) {
+	if err := valid(tenant, subject); err != nil {
+		return nil, err
+	}
+	if len(perms) == 0 {
+		return nil, errors.New("acs: no permission to decide")
+	}
+	return w.check(ctx, tenant, subject, perms)
+}
+
 // Capabilities lists the role permissions subject holds in the workspace,
 // and ManageRoles when they hold it, in workspacerole's order.
 func (w *Workspace) Capabilities(ctx context.Context, tenant, subject string) ([]workspacerole.Permission, error) {

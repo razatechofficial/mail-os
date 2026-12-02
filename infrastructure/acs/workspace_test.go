@@ -258,3 +258,27 @@ func TestWorkspaceFreshAfterWrite(t *testing.T) {
 		t.Fatal("an empty write")
 	}
 }
+
+// DecideEach answers access and a route's permission in one CheckBulk.
+func TestWorkspaceDecideEach(t *testing.T) {
+	f, w, _ := workspace(t)
+	ctx := context.Background()
+	if _, err := w.WriteRoles(ctx, tid, []acs.RoleHolding{{Role: workspacerole.Viewer, Subject: acs.User(bob)}}, nil, "grant-each"); err != nil {
+		t.Fatal(err)
+	}
+	// The first decision writes the workspace's structure once (Ensure).
+	if _, err := w.DecideEach(ctx, tid, bob, []workspacerole.Permission{workspacerole.Access}); err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.Calls())
+	got, err := w.DecideEach(ctx, tid, bob, []workspacerole.Permission{workspacerole.Access, workspacerole.TemplatesRead, workspacerole.TemplatesEdit})
+	if err != nil || !slices.Equal(got, []bool{true, true, false}) {
+		t.Fatalf("viewer: %v %v", got, err)
+	}
+	if calls := f.Calls()[before:]; len(calls) != 1 || calls[0] != "CheckBulk "+tid {
+		t.Fatalf("calls %v", calls)
+	}
+	if _, err := w.DecideEach(ctx, tid, bob, nil); err == nil {
+		t.Fatal("no permission accepted")
+	}
+}
