@@ -97,7 +97,7 @@ func TestUnaryAuthRefusesApplicationUserTokens(t *testing.T) {
 	if err := call(iam.PlatformToken(fakeiam.PlatformUser{})); status.Code(err) != codes.NotFound {
 		t.Fatalf("platform context over gRPC: %v", err)
 	}
-	old := iam.UserToken(fakeiam.User{Tenant: tenant, ClientID: "old-console", Audience: "mailos", Roles: []string{"mailos_admin"}})
+	old := iam.UserToken(fakeiam.User{Tenant: tenant, ClientID: "old-console", Audience: "mailos"})
 	if err := call(old); status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("old console token over gRPC: %v", err)
 	}
