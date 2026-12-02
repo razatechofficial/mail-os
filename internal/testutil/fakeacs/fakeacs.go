@@ -124,6 +124,7 @@ type ACS struct {
 	mu          sync.Mutex
 	rels        map[string]rel
 	unavailable bool
+	downIn      map[string]bool // scopes answering UNAVAILABLE
 	calls       []string
 	fresh       []string
 	revision    int
@@ -164,6 +165,18 @@ func (a *ACS) SetUnavailable(down bool) {
 	a.mu.Lock()
 	a.unavailable = down
 	a.mu.Unlock()
+}
+
+// SetUnavailableIn makes every call in scope (a tenant, or "platform")
+// answer UNAVAILABLE, and only there: ACS down for one workspace's calls,
+// while e2e packages share the fake.
+func (a *ACS) SetUnavailableIn(scope string, down bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.downIn == nil {
+		a.downIn = map[string]bool{}
+	}
+	a.downIn[scope] = down
 }
 
 // Calls lists the calls made, as "Method tenant".
@@ -261,6 +274,24 @@ func (a *ACS) Disable(tenant, product string) {
 	delete(a.enablements, workspacerole.EnablementID(tenant, product))
 }
 
+// SetRoles makes user's direct roles on mailos/workspace:<tenant> exactly
+// roles (no expiry), as MailOS's role-assignment API would leave them;
+// team grants are untouched. Test setup only: it skips the gRPC checks.
+func (a *ACS) SetRoles(tenant, user string, roles ...workspacerole.Role) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	res := workspacerole.ObjectType + ":" + tenant
+	for _, r := range workspacerole.Roles {
+		x := rel{scope: tenant, resource: res, relation: r.Relation(), subjectType: workspacerole.UserType, subjectID: user}
+		if slices.Contains(roles, r) {
+			a.rels[x.key()] = x
+		} else {
+			delete(a.rels, x.key())
+		}
+	}
+	a.revision++
+}
+
 // Register serves the fake on s.
 func (a *ACS) Register(s *grpc.Server) {
 	acsv1.RegisterAuthorizationServiceServer(s, a)
@@ -297,7 +328,7 @@ func (a *ACS) enter(ctx context.Context, method string, tenant *acsv1.TenantSele
 	scope := tenant.GetTenantId()
 	a.mu.Lock()
 	a.calls = append(a.calls, method+" "+scope)
-	down, bound := a.unavailable, a.bound[scope]
+	down, bound := a.unavailable || a.downIn[scope], a.bound[scope]
 	a.mu.Unlock()
 	if down {
 		return "", status.Error(codes.Unavailable, "fake ACS is down")
