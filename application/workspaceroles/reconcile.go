@@ -34,6 +34,9 @@ func (r Report) Pass() bool { return r.Missing == 0 && r.Extra == 0 && r.CheckMi
 // no request-path shadow).
 type Reconcile struct {
 	Workspace *acs.Workspace
+	// Retry rides out ACS outages and its quota: a check per member, in
+	// a large workspace, can exceed the binding's check rate.
+	Retry Retry
 }
 
 // Run compares, at least as fresh as token (the backfill's newest
@@ -55,7 +58,11 @@ func (rc Reconcile) Run(ctx context.Context, s Snapshot, p Plan, token string) (
 	ctx = acs.AtLeastAsFresh(ctx, token)
 	ix := newIndex(s)
 
-	holdings, err := rc.Workspace.Holdings(ctx, s.TenantID)
+	var holdings []acs.RoleHolding
+	err := rc.Retry.do(ctx, func() (err error) {
+		holdings, err = rc.Workspace.Holdings(ctx, s.TenantID)
+		return err
+	})
 	if err != nil {
 		return rep, fmt.Errorf("reconcile: read the workspace's roles: %w", err)
 	}
@@ -117,7 +124,11 @@ func (rc Reconcile) Run(ctx context.Context, s Snapshot, p Plan, token string) (
 		if tenantRole == "owner" || tenantRole == "admin" {
 			want = append(want, workspacerole.ManageRoles)
 		}
-		got, err := rc.Workspace.Capabilities(ctx, s.TenantID, u)
+		var got []workspacerole.Permission
+		err := rc.Retry.do(ctx, func() (err error) {
+			got, err = rc.Workspace.Capabilities(ctx, s.TenantID, u)
+			return err
+		})
 		if err != nil {
 			return rep, fmt.Errorf("reconcile: check %s: %w", u, err)
 		}

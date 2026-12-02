@@ -3,8 +3,10 @@ package workspaceroles_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/razatechofficial/mail-os/application/workspaceroles"
 	"github.com/razatechofficial/mail-os/domain/workspacerole"
@@ -128,5 +130,29 @@ func TestReconcileManageRoles(t *testing.T) {
 	rep, err = workspaceroles.Reconcile{Workspace: ws}.Run(context.Background(), s, p, tok)
 	if err != nil || rep.Pass() || rep.CheckMismatches != 1 {
 		t.Fatalf("%+v %v", rep, err)
+	}
+}
+
+// A moment of ACS being unavailable (or over quota) mid-run is waited out;
+// one that lasts fails the run, never passes it.
+func TestReconcileRetries(t *testing.T) {
+	s := snapshot()
+	f, ws := seed(t, s)
+	p, _ := workspaceroles.NewPlan(s)
+	m, err := workspaceroles.Backfill{Workspace: ws}.Run(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.SetUnavailable(true)
+	time.AfterFunc(300*time.Millisecond, func() { f.SetUnavailable(false) })
+	rc := workspaceroles.Reconcile{Workspace: ws, Retry: workspaceroles.Retry{Attempts: 8, Wait: 50 * time.Millisecond}}
+	rep, err := rc.Run(context.Background(), s, p, m.ZedToken)
+	if err != nil || !rep.Pass() {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	f.SetUnavailable(true)
+	rc.Retry = workspaceroles.Retry{Attempts: 2, Wait: time.Millisecond}
+	if _, err := rc.Run(context.Background(), s, p, m.ZedToken); !errors.Is(err, acs.ErrUnavailable) {
+		t.Fatalf("down: %v", err)
 	}
 }
