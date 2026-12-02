@@ -24,10 +24,6 @@ import (
 	"github.com/razatechofficial/mail-os/internal/testutil/fakeiam"
 )
 
-// consoleSignIn is the platform sign-in rule with the fake IAM's console
-// as the only client.
-var consoleSignIn = access.PlatformSignIn{ClientIDs: []string{fakeiam.ConsoleClient}}
-
 // consoleVerifier verifies the fake IAM's console tokens.
 func consoleVerifier(iam *fakeiam.IAM) *jwt.Verifier {
 	return jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudience: fakeiam.ConsoleAudience,
@@ -45,7 +41,7 @@ func planes(t *testing.T) (*fakeiam.IAM, *gin.Engine, *tenants) {
 	ten := &tenants{}
 	proofs := dpop.NewVerifier(noReplay{}, time.Minute)
 	auth := &Auth{Verifier: v, DPoP: proofs, Tenants: ten, Apps: appstest.New(appstest.Server("mailos-iam", tenant, "iam.*"))}
-	pauth := &PlatformAuth{Verifier: v, DPoP: proofs, SignIn: consoleSignIn}
+	pauth := &PlatformAuth{Verifier: v, DPoP: proofs}
 	r := gin.New()
 	echo := func(c *gin.Context) {
 		p := PrincipalFrom(c)
@@ -160,76 +156,30 @@ func TestPlatformDPoP(t *testing.T) {
 	}
 }
 
-// The platform sign-in rule (contract C2): a token for another client is
-// invalid; a sign-in without a passkey or older than the platform session
-// gets the RFC 9470 challenge (401 insufficient_user_authentication with
-// acr_values and max_age), so the console signs in to the platform again.
-func TestPlatformSignInRule(t *testing.T) {
+// The platform API has no plane-wide sign-in rule any more: any sign-in
+// strength passes authentication, and each route's guard judges it for
+// its operation (platform_guard_test.go). Only the console's client in
+// platform context passes; with no console client configured, nothing.
+func TestPlatformAuthLeavesAssuranceToTheOperation(t *testing.T) {
 	iam, r, _ := planes(t)
-	if w := call(r, "GET", "/api/platform/v1/me", iam.PlatformToken(fakeiam.PlatformUser{AuthAge: 7 * time.Hour})); w.Code != 200 {
-		t.Fatalf("a 7-hour-old passkey sign-in: %d %s", w.Code, w.Body)
-	}
-	other := iam.PlatformToken(fakeiam.PlatformUser{ClientID: "another-app"})
-	w := call(r, "GET", "/api/platform/v1/me", other)
-	if w.Code != 401 || code(w) != "UNAUTHORIZED" || !strings.Contains(w.Header().Get("WWW-Authenticate"), `error="invalid_token"`) {
-		t.Fatalf("another platform application's token: %d %s %q", w.Code, w.Body, w.Header().Get("WWW-Authenticate"))
-	}
 	for name, u := range map[string]fakeiam.PlatformUser{
 		"authenticator app": {ACR: access.ACRMFA},
-		"password":          {ACR: access.ACRPassword},
 		"9 hours old":       {AuthAge: 9 * time.Hour},
+		"no auth_time":      {Extra: map[string]any{"auth_time": nil}},
 	} {
-		w := call(r, "GET", "/api/platform/v1/me", iam.PlatformToken(u))
-		ch := w.Header().Get("WWW-Authenticate")
-		if w.Code != 401 || code(w) != "INSUFFICIENT_USER_AUTHENTICATION" || !strings.HasPrefix(ch, "Bearer ") ||
-			!strings.Contains(ch, `error="insufficient_user_authentication"`) ||
-			!strings.Contains(ch, `acr_values="urn:iam:acr:phishing-resistant"`) || !strings.Contains(ch, `max_age="28800"`) ||
-			!strings.Contains(w.Body.String(), `"acr_values":"urn:iam:acr:phishing-resistant"`) || !strings.Contains(w.Body.String(), `"max_age":28800`) ||
-			!strings.Contains(w.Body.String(), PlatformSignInMessage) {
-			t.Errorf("%s: %d %s %q", name, w.Code, w.Body, ch)
+		if w := call(r, "GET", "/api/platform/v1/me", iam.PlatformToken(u)); w.Code != 200 {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
 		}
 	}
-	// No auth_time at all is never fresh.
-	noTime := iam.PlatformToken(fakeiam.PlatformUser{Extra: map[string]any{"auth_time": nil}})
-	if w := call(r, "GET", "/api/platform/v1/me", noTime); w.Code != 401 || code(w) != "INSUFFICIENT_USER_AUTHENTICATION" {
-		t.Fatalf("no auth_time: %d %s", w.Code, w.Body)
+	other := iam.PlatformToken(fakeiam.PlatformUser{ClientID: "another-app"})
+	if w := call(r, "GET", "/api/platform/v1/me", other); w.Code != 401 || code(w) != "UNAUTHORIZED" ||
+		!strings.Contains(w.Header().Get("WWW-Authenticate"), `error="invalid_token"`) {
+		t.Fatalf("another application's token: %d %s", w.Code, w.Body)
 	}
-
-	// A configured shorter window, and a fixed clock.
-	v := consoleVerifier(iam)
-	short := &PlatformAuth{Verifier: v, SignIn: access.PlatformSignIn{ClientIDs: []string{fakeiam.ConsoleClient}, MaxAge: time.Hour},
-		Now: func() time.Time { return time.Now().Add(30 * time.Minute) }}
-	r2 := gin.New()
-	r2.Group("/api/platform/v1", short.Required()).GET("/me", func(c *gin.Context) { c.Status(200) })
-	if w := call(r2, "GET", "/api/platform/v1/me", iam.PlatformToken(fakeiam.PlatformUser{AuthAge: 20 * time.Minute})); w.Code != 200 {
-		t.Fatalf("50 minutes into a 1-hour window: %d %s", w.Code, w.Body)
-	}
-	w = call(r2, "GET", "/api/platform/v1/me", iam.PlatformToken(fakeiam.PlatformUser{AuthAge: 40 * time.Minute}))
-	if w.Code != 401 || !strings.Contains(w.Header().Get("WWW-Authenticate"), `max_age="3600"`) {
-		t.Fatalf("70 minutes into a 1-hour window: %d %q", w.Code, w.Header().Get("WWW-Authenticate"))
-	}
-
-	// No configured client: the platform API fails closed.
 	closed := &PlatformAuth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudience: fakeiam.ConsoleAudience})}
 	r3 := gin.New()
 	r3.Group("/api/platform/v1", closed.Required()).GET("/me", func(c *gin.Context) { c.Status(200) })
 	if w := call(r3, "GET", "/api/platform/v1/me", iam.PlatformToken(fakeiam.PlatformUser{})); w.Code != 401 {
-		t.Fatalf("no platform client configured: %d", w.Code)
-	}
-}
-
-// A DPoP-bound token's challenge names the DPoP scheme, after its proof.
-func TestPlatformSignInRuleDPoP(t *testing.T) {
-	iam, r, _ := planes(t)
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	thumb, _ := (&jose.JSONWebKey{Key: key.Public()}).Thumbprint(crypto.SHA256)
-	tok := iam.PlatformToken(fakeiam.PlatformUser{JKT: base64.RawURLEncoding.EncodeToString(thumb), ACR: access.ACRMFA})
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest("GET", "http://example.com/api/platform/v1/me", nil)
-	req.Header.Set("Authorization", "DPoP "+tok)
-	req.Header.Set("DPoP", dpopProof(t, key, "GET", "http://example.com/api/platform/v1/me", tok))
-	r.ServeHTTP(w, req)
-	if ch := w.Header().Get("WWW-Authenticate"); w.Code != 401 || !strings.HasPrefix(ch, `DPoP error="insufficient_user_authentication"`) {
-		t.Fatalf("weak DPoP-bound sign-in: %d %q", w.Code, ch)
+		t.Fatalf("no console client configured: %d", w.Code)
 	}
 }

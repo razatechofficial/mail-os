@@ -5,7 +5,6 @@ import (
 
 	"github.com/razatechofficial/mail-os/application/platform"
 	"github.com/razatechofficial/mail-os/application/platformroles"
-	"github.com/razatechofficial/mail-os/domain/access"
 	"github.com/razatechofficial/mail-os/infrastructure/acs"
 	"github.com/razatechofficial/mail-os/infrastructure/cache/redis"
 	"github.com/razatechofficial/mail-os/infrastructure/jwt"
@@ -24,10 +23,9 @@ const approvalJWKSPath = "/.well-known/acs-approval-jwks.json"
 // ACS.
 func (c *Container) buildPlatform(context.Context) error {
 	cfg := c.Cfg
-	// The console's one client (the verifier checks azp), from a passkey
-	// sign-in no older than the platform session.
-	signIn := access.PlatformSignIn{ClientIDs: []string{cfg.Console.ClientID}, MaxAge: access.DefaultPlatformMaxAge}
-	c.PlatformAuth = &middleware.PlatformAuth{Verifier: c.Verifier, SignIn: signIn, DPoP: c.Auth.DPoP, TrustForwarded: c.Auth.TrustForwarded}
+	// The console's one client in platform context (the verifier); each
+	// route's guard then asks ACS and judges the sign-in for its operation.
+	c.PlatformAuth = &middleware.PlatformAuth{Verifier: c.Verifier, DPoP: c.Auth.DPoP, TrustForwarded: c.Auth.TrustForwarded}
 	reads := platform.New(postgres.NewPlatformRepository(c.DB), c.Platform != nil)
 	if c.ACS == nil {
 		c.PlatformRoutes = append(c.PlatformRoutes, handler.NewPlatformHandler(reads, nil))
