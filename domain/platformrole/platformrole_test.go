@@ -123,74 +123,36 @@ func TestOperateIsViewOverview(t *testing.T) {
 }
 
 // The platform operation table (IAM ADR 0001 D9, MX2): every permission
-// has a class; reads are phishing-resistant within 8 h, writes within
-// 15 min, key management and publishing urn:iam:acr:aal3 within 5 min.
+// has a platform class of access's table; reads are phishing-resistant
+// within 8 h, writes within 15 min, key management and publishing
+// urn:iam:acr:aal3 within 5 min.
 func TestOperationTable(t *testing.T) {
+	ops := access.DefaultOperations()
 	for _, p := range AllPermissions() {
 		cl, ok := ClassOf(p)
-		if _, has := RequirementOf(cl); !ok || !has {
+		if _, has := ops.Requirement(cl); !ok || !has {
 			t.Errorf("%s has no class in the operation table", p)
 		}
-		if read := strings.HasPrefix(string(p), "view_") || p == Operate; read != (cl == ClassRead) {
+		if read := strings.HasPrefix(string(p), "view_") || p == Operate; read != (cl == access.ClassPlatformRead) {
 			t.Errorf("%s is %s", p, cl)
 		}
 	}
 	for _, p := range []Permission{ManageKeys, PublishTemplates} {
-		if cl, _ := ClassOf(p); cl != ClassSensitive {
+		if cl, _ := ClassOf(p); cl != access.ClassPlatformSensitive {
 			t.Errorf("%s is %s, want sensitive", p, cl)
 		}
 	}
 	if _, ok := ClassOf("lockbox_approve"); ok {
 		t.Fatal("an unknown permission has a class")
 	}
-	want := map[Class]Requirement{
-		ClassRead:      {access.ACRPhishingResistant, 8 * time.Hour},
-		ClassWrite:     {access.ACRPhishingResistant, 15 * time.Minute},
-		ClassSensitive: {access.ACRAAL3, 5 * time.Minute},
+	want := map[access.Class]access.Requirement{
+		access.ClassPlatformRead:      {ACR: access.ACRPhishingResistant, MaxAge: 8 * time.Hour},
+		access.ClassPlatformWrite:     {ACR: access.ACRPhishingResistant, MaxAge: 15 * time.Minute},
+		access.ClassPlatformSensitive: {ACR: access.ACRAAL3, MaxAge: 5 * time.Minute},
 	}
 	for cl, w := range want {
-		if got, ok := RequirementOf(cl); !ok || got != w {
+		if got, ok := ops.Requirement(cl); !ok || got != w {
 			t.Errorf("%s: %+v", cl, got)
 		}
-	}
-}
-
-// AT-24, AT-25, AT-26, AT-36, AT-70 (platform classes, unit): acr by rank,
-// then auth_time within max_age; aal3 meets every class; PR does not meet
-// aal3 (fail closed); phrh and unknown values meet nothing.
-func TestRequirementMet(t *testing.T) {
-	now := time.Now()
-	const phrh = "http://schemas.openid.net/pape/policies/2007/06/phishing-resistant-hardware"
-	cases := []struct {
-		cl   Class
-		acr  string
-		age  time.Duration
-		want bool
-	}{
-		{ClassRead, access.ACRPhishingResistant, 7 * time.Hour, true},
-		{ClassRead, access.ACRPhishingResistant, 9 * time.Hour, false},
-		{ClassRead, access.ACRMFA, time.Minute, false},
-		{ClassRead, access.ACRAAL3, time.Minute, true},
-		{ClassWrite, access.ACRPhishingResistant, 14 * time.Minute, true},
-		{ClassWrite, access.ACRPhishingResistant, 16 * time.Minute, false},
-		{ClassWrite, access.ACRAAL3, time.Minute, true},
-		{ClassSensitive, access.ACRAAL3, 4 * time.Minute, true},
-		{ClassSensitive, access.ACRAAL3, 6 * time.Minute, false},
-		{ClassSensitive, access.ACRPhishingResistant, 0, false},
-		{ClassRead, phrh, 0, false},
-		{ClassRead, "urn:iam:acr:unknown", 0, false},
-	}
-	for _, c := range cases {
-		r, _ := RequirementOf(c.cl)
-		if got := r.Met(c.acr, now.Add(-c.age), now); got != c.want {
-			t.Errorf("%s %s %s old: %v", c.cl, c.acr, c.age, got)
-		}
-	}
-	r, _ := RequirementOf(ClassRead)
-	if r.Met(access.ACRAAL3, time.Time{}, now) {
-		t.Fatal("no auth_time met a max_age")
-	}
-	if (Requirement{}).Met(access.ACRAAL3, now, now) {
-		t.Fatal("an empty requirement was met")
 	}
 }

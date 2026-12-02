@@ -162,78 +162,35 @@ func Grants(roles []Role, perm Permission) bool {
 	return false
 }
 
-// Class is a platform operation's class in the operation table (IAM ADR
-// 0001 D9, OD-8, MX2): how strong and how recent the sign-in behind the
-// token must be. Platform operations only; the tenant API has its own.
-type Class string
-
-// The platform classes.
-const (
-	ClassRead      Class = "platform_read"
-	ClassWrite     Class = "platform_write"
-	ClassSensitive Class = "platform_sensitive"
-)
-
-// Requirement is a class's minimum acr (by rank) and the oldest sign-in it
-// accepts (auth_time within MaxAge).
-type Requirement struct {
-	ACR    string
-	MaxAge time.Duration
-}
-
-// requirements is the platform part of the operation table, as data:
-// reads phishing-resistant within the 8-hour platform session, writes
-// phishing-resistant within 15 minutes, sensitive operations the IAM's
-// verified AAL3 within 5 minutes. AAL3 fails closed: no weaker sign-in
-// meets it, whatever else holds.
-var requirements = map[Class]Requirement{
-	ClassRead:      {ACR: access.ACRPhishingResistant, MaxAge: 8 * time.Hour},
-	ClassWrite:     {ACR: access.ACRPhishingResistant, MaxAge: 15 * time.Minute},
-	ClassSensitive: {ACR: access.ACRAAL3, MaxAge: 5 * time.Minute},
-}
-
-// RequirementOf is cl's requirement; false for a class not in the table.
-func RequirementOf(cl Class) (Requirement, bool) {
-	r, ok := requirements[cl]
-	return r, ok
-}
-
 // operations maps each platform permission, the operation a route
-// performs, to its class: views read, changes write; key management and
-// template publishing are sensitive (key and secret rotation, content
-// every tenant receives).
-var operations = map[Permission]Class{
-	Operate:          ClassRead,
-	ViewOverview:     ClassRead,
-	ViewTenants:      ClassRead,
-	ViewConnectors:   ClassRead,
-	ViewTemplates:    ClassRead,
-	ViewConfig:       ClassRead,
-	ViewAudit:        ClassRead,
-	ManageTenants:    ClassWrite,
-	StopSend:         ClassWrite,
-	EditTemplates:    ClassWrite,
-	ProposeConfig:    ClassWrite,
-	ApproveConfig:    ClassWrite,
-	VerifyAudit:      ClassWrite,
-	ExportAudit:      ClassWrite,
-	PublishTemplates: ClassSensitive,
-	ManageKeys:       ClassSensitive,
+// performs, to its class in the operation table (IAM ADR 0001 D9, OD-8,
+// MX2; access.Operations holds each class's acr and max_age): views read
+// (phishing-resistant within the 8-hour platform session), changes write
+// (within 15 minutes); key management and template publishing are
+// sensitive (urn:iam:acr:aal3 within 5 minutes, fail closed).
+var operations = map[Permission]access.Class{
+	Operate:          access.ClassPlatformRead,
+	ViewOverview:     access.ClassPlatformRead,
+	ViewTenants:      access.ClassPlatformRead,
+	ViewConnectors:   access.ClassPlatformRead,
+	ViewTemplates:    access.ClassPlatformRead,
+	ViewConfig:       access.ClassPlatformRead,
+	ViewAudit:        access.ClassPlatformRead,
+	ManageTenants:    access.ClassPlatformWrite,
+	StopSend:         access.ClassPlatformWrite,
+	EditTemplates:    access.ClassPlatformWrite,
+	ProposeConfig:    access.ClassPlatformWrite,
+	ApproveConfig:    access.ClassPlatformWrite,
+	VerifyAudit:      access.ClassPlatformWrite,
+	ExportAudit:      access.ClassPlatformWrite,
+	PublishTemplates: access.ClassPlatformSensitive,
+	ManageKeys:       access.ClassPlatformSensitive,
 }
 
-// ClassOf is the class of the operation perm guards; false for a
-// permission outside the table, which is never served.
-func ClassOf(perm Permission) (Class, bool) {
+// ClassOf is the class, in access's operation table, of the operation
+// perm guards; false for a permission outside the table, which is never
+// served.
+func ClassOf(perm Permission) (access.Class, bool) {
 	cl, ok := operations[perm]
 	return cl, ok
-}
-
-// Met reports whether a sign-in at acr, at authTime, meets r at now: acr
-// by rank, then auth_time within MaxAge (the product is authoritative,
-// NIST SP 800-63B-4 §5.2). No auth_time never meets a MaxAge.
-func (r Requirement) Met(acr string, authTime, now time.Time) bool {
-	if r.ACR == "" || r.MaxAge <= 0 || !access.ACRSatisfies(acr, r.ACR) {
-		return false
-	}
-	return !authTime.IsZero() && now.Sub(authTime) <= r.MaxAge
 }

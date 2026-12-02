@@ -48,6 +48,8 @@ var errNoOperationClass = errors.New("platform route outside the operation table
 type PlatformGuard struct {
 	ACS   PlatformChecker
 	Audit Auditor
+	// Operations is the operation table (zero: access.DefaultOperations).
+	Operations access.Operations
 	// Now overrides the clock (tests).
 	Now func() time.Time
 }
@@ -62,8 +64,7 @@ func (g PlatformGuard) Require(perm platformrole.Permission) gin.HandlerFunc {
 			return
 		}
 		cl, known := platformrole.ClassOf(perm)
-		req, inTable := platformrole.RequirementOf(cl)
-		if !known || !inTable {
+		if _, inTable := g.Operations.Requirement(cl); !known || !inTable {
 			response.FromError(c, errNoOperationClass)
 			return
 		}
@@ -94,10 +95,16 @@ func (g PlatformGuard) Require(perm platformrole.Permission) gin.HandlerFunc {
 		if g.Now != nil {
 			now = g.Now()
 		}
-		if !req.Met(p.ACR, p.AuthTime, now) {
+		if err := g.Operations.Assure(p, cl, now); err != nil {
 			logger.SecurityWarn("platform operation needs a stronger or newer sign-in", logger.String("route", c.FullPath()),
-				logger.String("class", string(cl)), logger.String("acr", p.ACR))
-			platformChallenge(c, p, req)
+				logger.String("class", string(cl)), logger.String("acr", p.ACR), logger.Err(err))
+			var ae *access.AssuranceError
+			if !errors.As(err, &ae) {
+				// A class outside the table, or a delegated token: no sign-in helps.
+				response.FromError(c, apperrors.Forbidden(PlatformRoleMessage))
+				return
+			}
+			platformChallenge(c, p, ae.Requirement)
 			return
 		}
 		c.Next()
@@ -107,7 +114,7 @@ func (g PlatformGuard) Require(perm platformrole.Permission) gin.HandlerFunc {
 // platformChallenge answers RFC 9470 §3: 401
 // insufficient_user_authentication with the requirement's acr_values and
 // max_age, in the token's scheme.
-func platformChallenge(c *gin.Context, p access.Principal, req platformrole.Requirement) {
+func platformChallenge(c *gin.Context, p access.Principal, req access.Requirement) {
 	scheme := "Bearer"
 	if p.DPoPThumbprint != "" {
 		scheme = "DPoP"
