@@ -50,7 +50,8 @@ func (m *MainT) runCleanups() {
 	}
 }
 
-// Role names MailOS reads from the token's roles claim (domain/access).
+// MailOS roles a test user holds in ACS (domain/workspacerole), by their
+// IAM custom role names; tokens never carry them.
 const (
 	RoleAdmin             = "mailos_admin"
 	RoleTemplateEditor    = "mailos_template_editor"

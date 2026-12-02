@@ -11,11 +11,18 @@ import (
 // User describes the console user an access token is minted for. Zero
 // fields take the fake IAM's defaults: a new subject, acr urn:iam:acr:mfa,
 // signed in a minute ago, aud "mailos", client_id "mailos-console".
+//
+// The token carries no roles (IAM ADR 0001 2b): the fake IAM makes the
+// person a member (TenantRole: owner, admin or member; default member) of
+// Tenant in the fake ACS, with MailOS bound and enabled there, and, unless
+// Roles is nil, gives them exactly Roles (mailos_* names) in ACS, where
+// MailOS decides every request.
 type User struct {
-	Subject string
-	Tenant  string
-	Org     string
-	Roles   []string
+	Subject    string
+	Tenant     string
+	Org        string
+	Roles      []string
+	TenantRole string
 	ACR     string
 	// AuthAge is how long ago the user signed in (step-up freshness).
 	AuthAge  time.Duration
@@ -36,7 +43,7 @@ func (e *Env) iamClient() *Client {
 func (e *Env) UserToken(t T, u User) (token, subject string) {
 	t.Helper()
 	body := map[string]any{
-		"sub": u.Subject, "tid": u.Tenant, "org_id": u.Org, "roles": u.Roles, "acr": u.ACR,
+		"sub": u.Subject, "tid": u.Tenant, "org_id": u.Org, "roles": u.Roles, "tenant_role": u.TenantRole, "acr": u.ACR,
 		"auth_age_seconds": int64(u.AuthAge / time.Second), "client_id": u.ClientID, "jkt": u.JKT, "extra": u.Extra,
 	}
 	if u.Audience != nil {
@@ -48,6 +55,13 @@ func (e *Env) UserToken(t T, u User) (token, subject string) {
 		t.Fatalf("fake IAM minted no user token: %v", out)
 	}
 	return token, subject
+}
+
+// ACS applies one core fact in the fake ACS ({"op":"disable","tenant":...},
+// see e2e/cmd/fakeacs), as the IAM would write it.
+func (e *Env) ACS(t T, op map[string]any) {
+	t.Helper()
+	newClient(e.ACSControl).Expect(t, http.StatusNoContent, http.MethodPost, "/core", op)
 }
 
 // ServiceToken mints a client-credentials token for an IAM service client
