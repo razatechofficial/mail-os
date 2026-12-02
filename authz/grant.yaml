@@ -1,11 +1,23 @@
 # What MailOS may do in ACS (ADR 0001 §3.4, contract C3/C4). MailOS checks
 # a route's permission on every platform request, reads a person's roles
 # for GET /api/platform/v1/me, and writes the eligibility and activation
-# relations from the IAM's signed attestations. All of it runs in the
-# platform scope (tenant selector "platform"), which needs MailOS's
-# platform binding (registry change platform.bind).
+# relations from the IAM's signed attestations, in the platform scope
+# (tenant selector "platform"), which needs MailOS's platform binding
+# (registry change platform.bind).
+#
+# The tenant plane (module v2) runs in each enabled workspace's tenant
+# scope, which needs MailOS's binding there (tenant.bind): MailOS checks a
+# route's mailos/workspace permission on every tenant request, reads the
+# roles for the role-assignment API and its reconciliation, and writes
+# the workspace's structure (#tenant, #enablement) and its role tuples.
+# No new API: the derived grant already covers the module's definitions.
 apis: [check, check_bulk, read, write]
 quota_tier: S
+# A workspace's object ID is its tenant UUID, whose last group can hold
+# ten digits in a row: lift the ten-digit rule for mailos/workspace only
+# (the e-mail, CNIC, card, IBAN and phone rules still apply).
+id_policy:
+  allow_numeric: [mailos/workspace]
 # Expiry horizon per relation (ACS plan 1.6): an activation is written
 # with optional_expires_at no more than 8 h ahead, and never without one.
 # MailOS narrows the owner, template publisher and key custodian further
