@@ -24,6 +24,10 @@ type Settings struct {
 	// FourEyesPublish refuses publishing a draft the publisher last edited
 	// (contract §5 separation of duties).
 	FourEyesPublish bool `json:"four_eyes_publish"`
+	// FourEyesRoles has a second administrator approve every change to who
+	// holds a MailOS role (DEC-20, as the IAM's approval gate for role
+	// grants).
+	FourEyesRoles bool `json:"four_eyes_roles"`
 	// MessageRetentionDays overrides the platform default; nil keeps it.
 	MessageRetentionDays *int      `json:"message_retention_days"`
 	UpdatedBy            string    `json:"updated_by,omitempty"`
