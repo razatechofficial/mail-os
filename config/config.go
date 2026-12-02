@@ -195,11 +195,55 @@ type Idempotency struct {
 	TTL time.Duration `yaml:"ttl" env:"IDEMPOTENCY_KEY_TTL" env-default:"24h"`
 }
 
-// StepUp is the fresh-MFA rule for sensitive operations (contract §5).
+// StepUp is the tenant rows of the operation table (IAM ADR 0001 D9,
+// domain/access): the sensitive class's fresh-MFA rule (contract §5) and
+// the floor of every tenant read and write.
 type StepUp struct {
 	MaxAge time.Duration `yaml:"max_age" env:"STEP_UP_MAX_AGE" env-default:"5m"`
 	// ACR is the weakest sign-in that satisfies step-up.
 	ACR string `yaml:"acr" env:"STEP_UP_ACR" env-default:"urn:iam:acr:mfa"`
+	// TenantACR is the minimum acr of every tenant read and write (D9:
+	// urn:iam:acr:mfa); empty keeps today's rule, none. Set it only once
+	// the IAM's access policy for the MailOS console requires MFA in every
+	// enabled workspace (DEC-15), or password-only members get 401 on
+	// every request.
+	TenantACR string `yaml:"tenant_acr" env:"TENANT_ACR_FLOOR" env-default:""`
+	// TenantMaxAge bounds auth_time on tenant reads and writes (D9: the
+	// console's absolute session limit, 12h); 0 leaves it to the IAM's and
+	// the console's session limits.
+	TenantMaxAge time.Duration `yaml:"tenant_max_age" env:"TENANT_MAX_AGE" env-default:"0s"`
+}
+
+// tenantACRs are the acr values a tenant floor or STEP_UP_ACR may name,
+// weakest first (domain/access ranks them).
+var tenantACRs = []string{"urn:iam:acr:password", "urn:iam:acr:mfa", "urn:iam:acr:phishing-resistant", "urn:iam:acr:aal3"}
+
+func acrIndex(acr string) int {
+	for i, a := range tenantACRs {
+		if a == acr {
+			return i
+		}
+	}
+	return -1
+}
+
+func (s StepUp) validate() error {
+	if s.MaxAge < time.Minute || s.MaxAge > 5*time.Minute {
+		return fmt.Errorf("STEP_UP_MAX_AGE must be between 1m and 5m (contract §5)")
+	}
+	if acrIndex(s.ACR) < 0 {
+		return fmt.Errorf("STEP_UP_ACR must be one of %s", strings.Join(tenantACRs, ", "))
+	}
+	if s.TenantACR != "" && acrIndex(s.TenantACR) < 0 {
+		return fmt.Errorf("TENANT_ACR_FLOOR must be empty or one of %s", strings.Join(tenantACRs, ", "))
+	}
+	if acrIndex(s.TenantACR) > acrIndex(s.ACR) {
+		return fmt.Errorf("TENANT_ACR_FLOOR may not be stronger than STEP_UP_ACR")
+	}
+	if s.TenantMaxAge != 0 && (s.TenantMaxAge < time.Hour || s.TenantMaxAge > 24*time.Hour) {
+		return fmt.Errorf("TENANT_MAX_AGE must be 0 or between 1h and 24h")
+	}
+	return nil
 }
 
 // Kafka is the broker MailOS consumes signed IAM events from and, with the
@@ -471,11 +515,8 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("IDEMPOTENCY_KEY_TTL must be between 1h and 168h")
 	}
 
-	if c.StepUp.MaxAge < time.Minute || c.StepUp.MaxAge > 5*time.Minute {
-		return fmt.Errorf("STEP_UP_MAX_AGE must be between 1m and 5m (contract §5)")
-	}
-	if strings.TrimSpace(c.StepUp.ACR) == "" {
-		return fmt.Errorf("STEP_UP_ACR is required")
+	if err := c.StepUp.validate(); err != nil {
+		return err
 	}
 
 	if err := c.KeyManager.validate(); err != nil {

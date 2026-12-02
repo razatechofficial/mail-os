@@ -42,7 +42,8 @@ func TestLoadProduction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid production config refused: %v", err)
 	}
-	if cfg.IAM.Audience != "mailos" || cfg.StepUp.MaxAge.Minutes() != 5 || cfg.Retention.MessageDays != 30 {
+	if cfg.IAM.Audience != "mailos" || cfg.StepUp.MaxAge.Minutes() != 5 || cfg.Retention.MessageDays != 30 ||
+		cfg.StepUp.TenantACR != "" || cfg.StepUp.TenantMaxAge != 0 {
 		t.Fatalf("defaults: %+v %+v %+v", cfg.IAM, cfg.StepUp, cfg.Retention)
 	}
 	if cfg.FeatureFlags.PubSubIngest || cfg.FeatureFlags.AuditStream || cfg.FeatureFlags.RawHTMLBlocks {
@@ -67,6 +68,10 @@ func TestLoadRefusesUnsafeProduction(t *testing.T) {
 		{"no master key", map[string]string{"KEY_MANAGER_MASTER_KEY": ""}, "KEY_MANAGER_MASTER_KEY"},
 		{"short master key", map[string]string{"KEY_MANAGER_MASTER_KEY": "c2hvcnQ="}, "KEY_MANAGER_MASTER_KEY"},
 		{"stale step-up", map[string]string{"STEP_UP_MAX_AGE": "15m"}, "STEP_UP_MAX_AGE"},
+		{"unknown step-up acr", map[string]string{"STEP_UP_ACR": "phrh"}, "STEP_UP_ACR"},
+		{"unknown tenant floor", map[string]string{"TENANT_ACR_FLOOR": "urn:iam:acr:gold"}, "TENANT_ACR_FLOOR"},
+		{"floor above step-up", map[string]string{"TENANT_ACR_FLOOR": "urn:iam:acr:phishing-resistant"}, "TENANT_ACR_FLOOR"},
+		{"tenant max_age of a minute", map[string]string{"TENANT_MAX_AGE": "1m"}, "TENANT_MAX_AGE"},
 		{"wildcard topic grant", map[string]string{"IAM_SERVICE_TOPICS": "*"}, "topic pattern"},
 		{"raw for IAM", map[string]string{"IAM_SERVICE_TOPICS": "iam.*,raw"}, "topic pattern"},
 		{"no IAM client", map[string]string{"IAM_SERVICE_CLIENT_ID": "", "IAM_SERVICE_TENANT_ID": ""}, "IAM_SERVICE_CLIENT_ID"},
