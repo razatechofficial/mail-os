@@ -505,7 +505,7 @@ func (c *Config) Validate() error {
 	if err := c.IAM.validateSystemApplication(plaintext); err != nil {
 		return err
 	}
-	if err := c.ACS.validate(plaintext); err != nil {
+	if err := c.ACS.validate(plaintext, c.App.IsProduction()); err != nil {
 		return err
 	}
 	if err := c.Platform.validate(c.ACS, c.IAM.ConsoleAudiences); err != nil {

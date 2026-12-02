@@ -26,7 +26,21 @@ func productionEnv() map[string]string {
 		"IAM_SERVICE_TENANT_ID":    "6f1c3c3e-6a38-4a8f-9a59-2b9d3b6a8a10",
 		"KEY_MANAGER_MASTER_KEY":   testMasterKey,
 		"AUDIT_DIGEST_SIGNING_KEY": testMasterKey,
+		// Production decides the tenant plane in ACS.
+		"ACS_ENDPOINT":                  "acs.internal:9443",
+		"ACS_CLIENT_ID":                 "mailos-acs",
+		"ACS_TOKEN_URL":                 "https://iam.example.com/oauth/token",
+		"ACS_CERT_FILE":                 "/tls/acs.crt",
+		"ACS_KEY_FILE":                  "/tls/acs.key",
+		"PLATFORM_CLIENT_IDS":           "6f1d0c2a-4b7e-4d8a-9a51-3c2e7f0b9d14",
+		"MAILOS_CONSOLE_APPLICATION_ID": "c0a5f1e2-7d3b-4e8a-8c19-5b6a7d8e9f01",
 	}
+}
+
+// localEnv is a local run's minimum.
+func localEnv() map[string]string {
+	return map[string]string{"APP_ENV": "local", "CONFIG_DIR": "testdata/none", "IAM_ISSUER": "http://127.0.0.1:8080",
+		"KEY_MANAGER_MASTER_KEY": testMasterKey}
 }
 
 func load(t *testing.T, env map[string]string) (*Config, error) {
@@ -138,13 +152,13 @@ func TestSystemApplicationDefaults(t *testing.T) {
 	}
 }
 
-// ACS is optional (the platform API answers 503 without it); configured,
-// it needs MailOS's client certificate and an https token endpoint, and
-// plaintext only where the deployment allows it.
+// ACS and the Console application are required in production (the
+// tenant plane is decided there) and optional locally (the platform API
+// and console users then answer 503); configured, ACS needs MailOS's
+// client certificate and an https token endpoint, and plaintext only
+// where the deployment allows it.
 func TestACS(t *testing.T) {
-	acs := map[string]string{"ACS_ENDPOINT": "acs.internal:9443", "ACS_CLIENT_ID": "mailos-acs",
-		"ACS_TOKEN_URL": "https://iam.example.com/oauth/token", "ACS_CERT_FILE": "/tls/acs.crt", "ACS_KEY_FILE": "/tls/acs.key",
-		"PLATFORM_CLIENT_IDS": "6f1d0c2a-4b7e-4d8a-9a51-3c2e7f0b9d14"}
+	acs := map[string]string{}
 	with := func(base map[string]string, set map[string]string) map[string]string {
 		out := map[string]string{}
 		for k, v := range base {
@@ -155,12 +169,12 @@ func TestACS(t *testing.T) {
 		}
 		return out
 	}
-	cfg, err := load(t, productionEnv())
-	if err != nil || cfg.ACS.Enabled() {
-		t.Fatalf("ACS is optional: %v %+v", err, cfg.ACS)
+	cfg, err := load(t, localEnv())
+	if err != nil || cfg.ACS.Enabled() || cfg.ACS.TenantPlane() {
+		t.Fatalf("ACS is optional locally: %v %+v", err, cfg.ACS)
 	}
 	cfg, err = load(t, with(productionEnv(), acs))
-	if err != nil || !cfg.ACS.Enabled() || cfg.ACS.Timeout.Seconds() != 3 || cfg.ACS.Insecure {
+	if err != nil || !cfg.ACS.Enabled() || !cfg.ACS.TenantPlane() || cfg.ACS.Timeout.Seconds() != 3 || cfg.ACS.Insecure {
 		t.Fatalf("configured ACS: %v %+v", err, cfg.ACS)
 	}
 	for name, c := range map[string]struct {
@@ -174,6 +188,9 @@ func TestACS(t *testing.T) {
 		"no client certificate":  {map[string]string{"ACS_KEY_FILE": ""}, "ACS_CERT_FILE"},
 		"insecure in production": {map[string]string{"ACS_INSECURE": "true"}, "ACS_INSECURE"},
 		"timeout":                {map[string]string{"ACS_TIMEOUT": "1m"}, "ACS_TIMEOUT"},
+		"no ACS in production":   {map[string]string{"ACS_ENDPOINT": ""}, "MAILOS_CONSOLE_APPLICATION_ID"},
+		"no Console application": {map[string]string{"MAILOS_CONSOLE_APPLICATION_ID": ""}, "MAILOS_CONSOLE_APPLICATION_ID"},
+		"Console app not a UUID": {map[string]string{"MAILOS_CONSOLE_APPLICATION_ID": "mailos-console"}, "UUID"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := load(t, with(with(productionEnv(), acs), c.set))
@@ -183,9 +200,8 @@ func TestACS(t *testing.T) {
 		})
 	}
 	t.Run("insecure locally", func(t *testing.T) {
-		_, err := load(t, map[string]string{"APP_ENV": "local", "CONFIG_DIR": "testdata/none", "IAM_ISSUER": "http://127.0.0.1:8080",
-			"KEY_MANAGER_MASTER_KEY": testMasterKey, "ACS_ENDPOINT": "127.0.0.1:9090", "ACS_CLIENT_ID": "mailos-acs",
-			"ACS_TOKEN_URL": "http://127.0.0.1:8080/oauth/token", "ACS_INSECURE": "true", "PLATFORM_CLIENT_IDS": "mailos-platform-console"})
+		_, err := load(t, with(localEnv(), map[string]string{"ACS_ENDPOINT": "127.0.0.1:9090", "ACS_CLIENT_ID": "mailos-acs",
+			"ACS_TOKEN_URL": "http://127.0.0.1:8080/oauth/token", "ACS_INSECURE": "true", "PLATFORM_CLIENT_IDS": "mailos-platform-console"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,7 +223,7 @@ func TestPlatformSignIn(t *testing.T) {
 		}
 		return out
 	}
-	cfg, err := load(t, env())
+	cfg, err := load(t, localEnv())
 	if err != nil || cfg.Platform.MaxAge.Hours() != 8 || len(cfg.Platform.AllowedClients()) != 0 {
 		t.Fatalf("platform API off: %v %+v", err, cfg.Platform)
 	}
