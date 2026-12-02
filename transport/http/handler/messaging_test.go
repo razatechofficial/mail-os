@@ -76,7 +76,7 @@ func engine(t *testing.T, routes interface {
 			Roles: roles, ACR: acr, AuthTime: time.Now().Add(-authAge)}
 		c.Request = c.Request.WithContext(access.WithPrincipal(c.Request.Context(), p))
 	})
-	routes.Mount(api, middleware.Guard{StepUp: access.StepUpPolicy{MaxAge: 5 * time.Minute, ACR: access.ACRMFA}})
+	routes.Mount(api, middleware.Guard{})
 	return r
 }
 
@@ -115,7 +115,7 @@ func TestBodyNeedsRoleAndStepUp(t *testing.T) {
 	}
 	// An auditor with an old sign-in is asked to step up.
 	w := do(engine(t, h, []access.Role{access.RoleAuditor}, time.Hour, access.ACRMFA), "GET", "/api/v1/messages/m1/body", nil)
-	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "STEP_UP_REQUIRED") || w.Header().Get("WWW-Authenticate") == "" {
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "INSUFFICIENT_USER_AUTHENTICATION") || w.Header().Get("WWW-Authenticate") == "" {
 		t.Fatalf("stale auditor: %d %s", w.Code, w.Body)
 	}
 	if len(a.actions) != 0 {
@@ -207,7 +207,7 @@ func TestProviderSchemaAndTests(t *testing.T) {
 		t.Fatalf("send test: %d %s", w.Code, w.Body)
 	}
 	draft := map[string]any{"type": "sendgrid", "settings": map[string]any{}, "credentials": map[string]any{"api_key": "SG.draft-key"}}
-	if w := do(admin, "POST", "/api/v1/providers/test-connection", draft); w.Code != http.StatusForbidden {
+	if w := do(admin, "POST", "/api/v1/providers/test-connection", draft); w.Code != http.StatusUnauthorized {
 		t.Fatalf("draft tested without step-up: %d", w.Code)
 	}
 	fresh := engine(t, h, []access.Role{access.RoleAdmin}, time.Minute, access.ACRMFA)
@@ -231,7 +231,7 @@ func TestProviderCredentialsNeverReturnedAndStepUp(t *testing.T) {
 	repo := &fakeProviderRepo{rows: map[string]appprovider.Stored{}}
 	h := NewProviderHandler(appprovider.NewService(repo, prefixCipher{}, &recAudit{}, appprovider.Config{}))
 	body := map[string]any{"name": "SG", "type": "sendgrid", "settings": map[string]any{}, "credentials": map[string]any{"api_key": "SG.very-secret-api-key-9876"}}
-	if w := do(engine(t, h, []access.Role{access.RoleAdmin}, time.Hour, access.ACRMFA), "POST", "/api/v1/providers", body); w.Code != http.StatusForbidden {
+	if w := do(engine(t, h, []access.Role{access.RoleAdmin}, time.Hour, access.ACRMFA), "POST", "/api/v1/providers", body); w.Code != http.StatusUnauthorized {
 		t.Fatalf("provider created without step-up: %d", w.Code)
 	}
 	if w := do(engine(t, h, []access.Role{access.RoleOperator}, time.Minute, access.ACRMFA), "POST", "/api/v1/providers", body); w.Code != http.StatusForbidden {

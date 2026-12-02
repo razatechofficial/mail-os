@@ -13,7 +13,6 @@ import (
 
 	apptemplate "github.com/razatechofficial/mail-os/application/template"
 	"github.com/razatechofficial/mail-os/application/template/templatetest"
-	"github.com/razatechofficial/mail-os/domain/access"
 	"github.com/razatechofficial/mail-os/infrastructure/dpop"
 	"github.com/razatechofficial/mail-os/infrastructure/jwt"
 	"github.com/razatechofficial/mail-os/internal/testutil/fakeiam"
@@ -66,7 +65,7 @@ func newTemplateAPI(t *testing.T, rawHTML bool) *templateAPI {
 	svc := apptemplate.New(apptemplate.Deps{Repo: templatetest.NewRepository(), Settings: settings, Audit: audit, RawHTMLBlocks: rawHTML})
 	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"}),
 		DPoP: dpop.NewVerifier(noReplay{}, time.Minute), Tenants: okTenants{}, Audit: noAudit{}}
-	g := middleware.Guard{StepUp: access.StepUpPolicy{MaxAge: 5 * time.Minute, ACR: access.ACRMFA}, Audit: noAudit{}}
+	g := middleware.Guard{Audit: noAudit{}}
 	r := gin.New()
 	api := r.Group("/api/v1", middleware.RequestID(), auth.Required())
 	NewTemplateHandler(svc, &counter{n: map[string]int64{}}, TemplateLimits{PreviewPerMinute: 2, TestSendPerHour: 1}).Mount(api, g)
@@ -166,7 +165,7 @@ func TestTemplateRolesAndStepUp(t *testing.T) {
 	publish := map[string]any{"locale": "en", "revision": 1}
 	a.expect("POST", "/api/v1/templates/"+id+"/publish", ed, publish, 403, "FORBIDDEN")
 	stale := a.iam.UserToken(fakeiam.User{Tenant: tenantA, Subject: publisherID, Roles: []string{"mailos_template_publisher"}, AuthAge: 10 * time.Minute})
-	a.expect("POST", "/api/v1/templates/"+id+"/publish", stale, publish, 403, "STEP_UP_REQUIRED")
+	a.expect("POST", "/api/v1/templates/"+id+"/publish", stale, publish, 401, "INSUFFICIENT_USER_AUTHENTICATION")
 
 	a.settings.FourEyes = true
 	ownAdmin := a.token(tenantA, editorID, "mailos_admin")

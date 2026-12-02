@@ -100,7 +100,7 @@ func TestSMTPCredentialRoutes(t *testing.T) {
 	stale := engine(t, h, []access.Role{access.RoleAdmin}, time.Hour, access.ACRMFA)
 	w = httptest.NewRecorder()
 	stale.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/applications/app-1/smtp-credentials/"+created.Data.ID+"/rotate", nil))
-	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "STEP_UP_REQUIRED") {
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "INSUFFICIENT_USER_AUTHENTICATION") {
 		t.Fatalf("rotate without step-up: %d %s", w.Code, w.Body)
 	}
 	viewer := engine(t, h, []access.Role{access.RoleViewer}, time.Minute, access.ACRMFA)
