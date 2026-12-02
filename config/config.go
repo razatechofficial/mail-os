@@ -19,15 +19,16 @@ import (
 
 // Config is the whole service configuration.
 type Config struct {
-	App         App         `yaml:"app"`
-	HTTP        HTTP        `yaml:"http"`
-	GRPC        GRPC        `yaml:"grpc"`
-	CORS        CORS        `yaml:"cors"`
-	Postgres    Postgres    `yaml:"postgres"`
-	Redis       Redis       `yaml:"redis"`
-	IAM         IAM         `yaml:"iam"`
-	ACS         ACS         `yaml:"acs"`
-	Platform    Platform    `yaml:"platform"`
+	App      App      `yaml:"app"`
+	HTTP     HTTP     `yaml:"http"`
+	GRPC     GRPC     `yaml:"grpc"`
+	CORS     CORS     `yaml:"cors"`
+	Postgres Postgres `yaml:"postgres"`
+	Redis    Redis    `yaml:"redis"`
+	IAM      IAM      `yaml:"iam"`
+	ACS      ACS      `yaml:"acs"`
+	// Console is the MailOS console's one OIDC client (IAM ADR 0001 D2).
+	Console     Console     `yaml:"console"`
 	Idempotency Idempotency `yaml:"idempotency"`
 	StepUp      StepUp      `yaml:"step_up"`
 	Kafka       Kafka       `yaml:"kafka"`
@@ -171,14 +172,12 @@ func (r Redis) Addr() string { return fmt.Sprintf("%s:%d", r.Host, r.Port) }
 type IAM struct {
 	// Issuer is the IAM origin (RFC 8414); its discovery document names the JWKS.
 	Issuer string `yaml:"issuer" env:"IAM_ISSUER" env-default:""`
-	// Audience is MailOS's resource identifier: service tokens must carry
-	// exactly it, user tokens it or one of ConsoleAudiences.
-	Audience string `yaml:"audience" env:"IAM_AUDIENCE" env-default:"mailos"`
-	// ConsoleAudiences are the MailOS console's OAuth client IDs. A console
-	// user's access token is issued to that client, so its aud names it.
-	ConsoleAudiences []string      `yaml:"console_audiences" env:"IAM_CONSOLE_AUDIENCES" env-separator:","`
-	JWKSCacheTTL     time.Duration `yaml:"jwks_cache_ttl" env:"IAM_JWKS_CACHE_TTL" env-default:"10m"`
-	ClockSkew        time.Duration `yaml:"clock_skew" env:"IAM_CLOCK_SKEW" env-default:"60s"`
+	// Audience is MailOS's resource identifier for services and for the
+	// browser users of spa applications: service tokens must carry exactly
+	// it. Console tokens carry Console.Resource instead.
+	Audience     string        `yaml:"audience" env:"IAM_AUDIENCE" env-default:"mailos"`
+	JWKSCacheTTL time.Duration `yaml:"jwks_cache_ttl" env:"IAM_JWKS_CACHE_TTL" env-default:"10m"`
+	ClockSkew    time.Duration `yaml:"clock_skew" env:"IAM_CLOCK_SKEW" env-default:"60s"`
 	// CAFile verifies the IAM origin's certificate when it is not publicly trusted.
 	CAFile string `yaml:"ca_file" env:"IAM_CA_FILE" env-default:""`
 	// ServiceClientID is IAM's own OAuth client (contract §1). MailOS seeds
@@ -423,6 +422,9 @@ func Load() (*Config, error) {
 	if cfg.App.Env == "" {
 		cfg.App.Env = env
 	}
+	if err := refuseRemoved(os.Getenv); err != nil {
+		return nil, fmt.Errorf("validation failed: %w", err)
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("validation failed: %w", err)
 	}
@@ -508,7 +510,7 @@ func (c *Config) Validate() error {
 	if err := c.ACS.validate(plaintext, c.App.IsProduction()); err != nil {
 		return err
 	}
-	if err := c.Platform.validate(c.ACS, c.IAM.ConsoleAudiences); err != nil {
+	if err := c.Console.validate(c.App.IsProduction() || c.ACS.Enabled(), c.IAM); err != nil {
 		return err
 	}
 	if c.Idempotency.TTL < time.Hour || c.Idempotency.TTL > 7*24*time.Hour {
