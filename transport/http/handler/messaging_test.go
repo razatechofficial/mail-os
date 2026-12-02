@@ -19,6 +19,8 @@ import (
 	domainprovider "github.com/razatechofficial/mail-os/domain/provider"
 	domaintemplate "github.com/razatechofficial/mail-os/domain/template"
 	domaintenant "github.com/razatechofficial/mail-os/domain/tenant"
+	"github.com/razatechofficial/mail-os/domain/workspacerole"
+	"github.com/razatechofficial/mail-os/internal/testutil/fakeacs"
 	apperrors "github.com/razatechofficial/mail-os/pkg/errors"
 	"github.com/razatechofficial/mail-os/pkg/logger"
 	"github.com/razatechofficial/mail-os/transport/http/middleware"
@@ -62,21 +64,21 @@ func (nopTenants) Settings(context.Context, string) (domaintenant.Settings, erro
 	return domaintenant.Settings{}, nil
 }
 
-// engine mounts routes behind a principal with roles, signed in authAge ago
-// with acr.
+// engine mounts routes behind a principal holding roles in ACS, signed in
+// authAge ago with acr.
 func engine(t *testing.T, routes interface {
 	Mount(*gin.RouterGroup, middleware.Guard)
-}, roles []access.Role, authAge time.Duration, acr string) *gin.Engine {
+}, roles []workspacerole.Role, authAge time.Duration, acr string) *gin.Engine {
 	t.Helper()
 	_ = logger.InitSimple("fatal", "console")
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	api := r.Group("/api/v1", func(c *gin.Context) {
 		p := access.Principal{Kind: access.KindUser, Subject: "0192f0c4-0000-7000-8000-0000000000aa", TenantID: testTenant,
-			Roles: roles, ACR: acr, AuthTime: time.Now().Add(-authAge)}
+			ACR: acr, AuthTime: time.Now().Add(-authAge)}
 		c.Request = c.Request.WithContext(access.WithPrincipal(c.Request.Context(), p))
 	})
-	routes.Mount(api, middleware.Guard{})
+	routes.Mount(api, middleware.Guard{Workspace: fakeacs.Holding(roles...)})
 	return r
 }
 
@@ -110,25 +112,25 @@ func TestBodyNeedsRoleAndStepUp(t *testing.T) {
 	a := &recAudit{}
 	h := messageHandler(a)
 	// A viewer never reads bodies, however fresh the sign-in.
-	if w := do(engine(t, h, []access.Role{access.RoleViewer}, time.Minute, access.ACRMFA), "GET", "/api/v1/messages/m1/body", nil); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "STEP_UP") {
+	if w := do(engine(t, h, []workspacerole.Role{workspacerole.Viewer}, time.Minute, access.ACRMFA), "GET", "/api/v1/messages/m1/body", nil); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "STEP_UP") {
 		t.Fatalf("viewer: %d %s", w.Code, w.Body)
 	}
 	// An auditor with an old sign-in is asked to step up.
-	w := do(engine(t, h, []access.Role{access.RoleAuditor}, time.Hour, access.ACRMFA), "GET", "/api/v1/messages/m1/body", nil)
+	w := do(engine(t, h, []workspacerole.Role{workspacerole.Auditor}, time.Hour, access.ACRMFA), "GET", "/api/v1/messages/m1/body", nil)
 	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "INSUFFICIENT_USER_AUTHENTICATION") || w.Header().Get("WWW-Authenticate") == "" {
 		t.Fatalf("stale auditor: %d %s", w.Code, w.Body)
 	}
 	if len(a.actions) != 0 {
 		t.Fatal("a refused read was audited as viewed")
 	}
-	w = do(engine(t, h, []access.Role{access.RoleAuditor}, time.Minute, access.ACRMFA), "GET", "/api/v1/messages/m1/body", nil)
+	w = do(engine(t, h, []workspacerole.Role{workspacerole.Auditor}, time.Minute, access.ACRMFA), "GET", "/api/v1/messages/m1/body", nil)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "[redacted: code") || a.actions[0] != "message.body_viewed" || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("fresh auditor: %d %s %v", w.Code, w.Body, a.actions)
 	}
 }
 
 func TestMessageGetAndListHideBodiesAndSecrets(t *testing.T) {
-	r := engine(t, messageHandler(&recAudit{}), []access.Role{access.RoleViewer}, time.Hour, access.ACRPassword)
+	r := engine(t, messageHandler(&recAudit{}), []workspacerole.Role{workspacerole.Viewer}, time.Hour, access.ACRPassword)
 	for _, path := range []string{"/api/v1/messages/m1", "/api/v1/messages"} {
 		w := do(r, "GET", path, nil)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"auth_class":true`) ||
@@ -137,7 +139,7 @@ func TestMessageGetAndListHideBodiesAndSecrets(t *testing.T) {
 		}
 	}
 	// Authentication mail is never resent, by any role.
-	op := engine(t, messageHandler(&recAudit{}), []access.Role{access.RoleAdmin}, time.Minute, access.ACRMFA)
+	op := engine(t, messageHandler(&recAudit{}), []workspacerole.Role{workspacerole.Admin}, time.Minute, access.ACRMFA)
 	if w := do(op, "POST", "/api/v1/messages/m1/resend", nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "fresh code") {
 		t.Fatalf("resend: %d %s", w.Code, w.Body)
 	}
@@ -188,7 +190,7 @@ func TestProviderSchemaAndTests(t *testing.T) {
 	svc := appprovider.NewService(repo, prefixCipher{}, &recAudit{}, appprovider.Config{})
 	svc.SetTesting(okTester{}, nopRecorder{})
 	h := NewProviderHandler(svc)
-	viewer := engine(t, h, []access.Role{access.RoleViewer}, time.Hour, access.ACRPassword)
+	viewer := engine(t, h, []workspacerole.Role{workspacerole.Viewer}, time.Hour, access.ACRPassword)
 	w := do(viewer, "GET", "/api/v1/providers/schema", nil)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"type":"msgraph"`) || strings.Contains(w.Body.String(), "None, plaintext (local and test only)") {
 		t.Fatalf("schema: %d %.300s", w.Code, w.Body)
@@ -199,7 +201,7 @@ func TestProviderSchemaAndTests(t *testing.T) {
 		t.Fatalf("viewer tested a provider: %d", w.Code)
 	}
 	// Testing a stored provider needs no step-up; testing a draft does.
-	admin := engine(t, h, []access.Role{access.RoleAdmin}, time.Hour, access.ACRMFA)
+	admin := engine(t, h, []workspacerole.Role{workspacerole.Admin}, time.Hour, access.ACRMFA)
 	if w := do(admin, "POST", "/api/v1/providers/p1/test-connection", map[string]any{}); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ok":true`) {
 		t.Fatalf("test: %d %s", w.Code, w.Body)
 	}
@@ -210,7 +212,7 @@ func TestProviderSchemaAndTests(t *testing.T) {
 	if w := do(admin, "POST", "/api/v1/providers/test-connection", draft); w.Code != http.StatusUnauthorized {
 		t.Fatalf("draft tested without step-up: %d", w.Code)
 	}
-	fresh := engine(t, h, []access.Role{access.RoleAdmin}, time.Minute, access.ACRMFA)
+	fresh := engine(t, h, []workspacerole.Role{workspacerole.Admin}, time.Minute, access.ACRMFA)
 	if w := do(fresh, "POST", "/api/v1/providers/test-connection", draft); w.Code != http.StatusOK {
 		t.Fatalf("draft: %d %s", w.Code, w.Body)
 	}
@@ -231,13 +233,13 @@ func TestProviderCredentialsNeverReturnedAndStepUp(t *testing.T) {
 	repo := &fakeProviderRepo{rows: map[string]appprovider.Stored{}}
 	h := NewProviderHandler(appprovider.NewService(repo, prefixCipher{}, &recAudit{}, appprovider.Config{}))
 	body := map[string]any{"name": "SG", "type": "sendgrid", "settings": map[string]any{}, "credentials": map[string]any{"api_key": "SG.very-secret-api-key-9876"}}
-	if w := do(engine(t, h, []access.Role{access.RoleAdmin}, time.Hour, access.ACRMFA), "POST", "/api/v1/providers", body); w.Code != http.StatusUnauthorized {
+	if w := do(engine(t, h, []workspacerole.Role{workspacerole.Admin}, time.Hour, access.ACRMFA), "POST", "/api/v1/providers", body); w.Code != http.StatusUnauthorized {
 		t.Fatalf("provider created without step-up: %d", w.Code)
 	}
-	if w := do(engine(t, h, []access.Role{access.RoleOperator}, time.Minute, access.ACRMFA), "POST", "/api/v1/providers", body); w.Code != http.StatusForbidden {
+	if w := do(engine(t, h, []workspacerole.Role{workspacerole.Operator}, time.Minute, access.ACRMFA), "POST", "/api/v1/providers", body); w.Code != http.StatusForbidden {
 		t.Fatalf("operator created a provider: %d", w.Code)
 	}
-	w := do(engine(t, h, []access.Role{access.RoleAdmin}, time.Minute, access.ACRMFA), "POST", "/api/v1/providers", body)
+	w := do(engine(t, h, []workspacerole.Role{workspacerole.Admin}, time.Minute, access.ACRMFA), "POST", "/api/v1/providers", body)
 	if w.Code != http.StatusCreated || strings.Contains(w.Body.String(), "very-secret") || !strings.Contains(w.Body.String(), `"has_credentials":true`) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
@@ -245,7 +247,7 @@ func TestProviderCredentialsNeverReturnedAndStepUp(t *testing.T) {
 		if s.Sealed != "km1.kid00000.sealed" || s.Provider.Settings != (domainprovider.Settings{Region: domainprovider.RegionGlobal}) {
 			t.Fatalf("stored %+v", s)
 		}
-		w := do(engine(t, h, []access.Role{access.RoleViewer}, time.Hour, access.ACRPassword), "GET", "/api/v1/providers/"+s.Provider.ID, nil)
+		w := do(engine(t, h, []workspacerole.Role{workspacerole.Viewer}, time.Hour, access.ACRPassword), "GET", "/api/v1/providers/"+s.Provider.ID, nil)
 		if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "very-secret") || !strings.Contains(w.Body.String(), "…9876") {
 			t.Fatalf("get: %d %s", w.Code, w.Body)
 		}

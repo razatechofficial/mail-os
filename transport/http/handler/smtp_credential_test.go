@@ -13,6 +13,7 @@ import (
 	"github.com/razatechofficial/mail-os/domain/access"
 	domainapp "github.com/razatechofficial/mail-os/domain/application"
 	"github.com/razatechofficial/mail-os/domain/smtpcredential"
+	"github.com/razatechofficial/mail-os/domain/workspacerole"
 	apperrors "github.com/razatechofficial/mail-os/pkg/errors"
 )
 
@@ -69,7 +70,7 @@ func TestSMTPCredentialRoutes(t *testing.T) {
 	audit := &recAudit{}
 	h := NewSMTPCredentialHandler(smtpcred.NewService(repo, oneApp{app}, audit, smtpcred.Config{}),
 		SMTPEndpoint{Enabled: true, Host: "smtp.mailos.bank.example", Port: 587, ImplicitTLSPort: 465, PasswordAuth: true})
-	admin := engine(t, h, []access.Role{access.RoleAdmin}, time.Minute, access.ACRMFA)
+	admin := engine(t, h, []workspacerole.Role{workspacerole.Admin}, time.Minute, access.ACRMFA)
 
 	w := httptest.NewRecorder()
 	admin.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/applications/app-1/smtp-credentials",
@@ -97,13 +98,13 @@ func TestSMTPCredentialRoutes(t *testing.T) {
 	}
 
 	// Changing credentials needs a fresh sign-in, and the admin role.
-	stale := engine(t, h, []access.Role{access.RoleAdmin}, time.Hour, access.ACRMFA)
+	stale := engine(t, h, []workspacerole.Role{workspacerole.Admin}, time.Hour, access.ACRMFA)
 	w = httptest.NewRecorder()
 	stale.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/applications/app-1/smtp-credentials/"+created.Data.ID+"/rotate", nil))
 	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "INSUFFICIENT_USER_AUTHENTICATION") {
 		t.Fatalf("rotate without step-up: %d %s", w.Code, w.Body)
 	}
-	viewer := engine(t, h, []access.Role{access.RoleViewer}, time.Minute, access.ACRMFA)
+	viewer := engine(t, h, []workspacerole.Role{workspacerole.Viewer}, time.Minute, access.ACRMFA)
 	w = httptest.NewRecorder()
 	viewer.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/applications/app-1/smtp-credentials/"+created.Data.ID, nil))
 	if w.Code != http.StatusForbidden {
