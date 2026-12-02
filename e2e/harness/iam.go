@@ -8,9 +8,11 @@ import (
 	"time"
 )
 
-// User describes the console user an access token is minted for. Zero
-// fields take the fake IAM's defaults: a new subject, acr urn:iam:acr:mfa,
-// signed in a minute ago, aud "mailos", client_id "mailos-console".
+// User describes the user an access token is minted for. Zero fields take
+// the fake IAM's defaults: a new subject, acr urn:iam:acr:mfa, signed in a
+// minute ago, the console's one client (azp and client_id
+// mailos-console-client) and its one audience (mailos-console); with
+// another ClientID, an application's browser user (aud "mailos").
 //
 // The token carries no roles (IAM ADR 0001 2b): the fake IAM makes the
 // person a member (TenantRole: owner, admin or member; default member) of
@@ -91,9 +93,10 @@ func (e *Env) MessageSignature(t T, clientID, topic string, value []byte) string
 	return sig
 }
 
-// PlatformToken mints a platform account's access token (contract C2: aud
-// mailos-platform, no tid, org_id, act or roles) for sub; extra claims
-// override the defaults (a tid or an act, to prove they are refused).
+// PlatformToken mints a platform account's console token in platform
+// context (aud mailos-console, azp the console, no tid, org_id, act or
+// roles) for sub; extra claims override the defaults (a tid or an act, to
+// prove they are refused).
 func (e *Env) PlatformToken(t T, sub string, extra map[string]any) string {
 	t.Helper()
 	out := e.iamClient().Expect(t, http.StatusOK, http.MethodPost, "/test/tokens/platform",

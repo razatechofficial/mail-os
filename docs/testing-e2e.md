@@ -31,7 +31,7 @@ docker compose -f docker-compose.test.yaml down -v
 - `MAILOS_E2E_PG_HOST`, `MAILOS_E2E_PG_PORT` (default 5434), `MAILOS_E2E_PG_USER`, `MAILOS_E2E_PG_PASSWORD`, `MAILOS_E2E_PG_DB` (default `mail_os`)
 - `MAILOS_E2E_REDIS_HOST`, `MAILOS_E2E_REDIS_PORT` (default 6381)
 - `MAILOS_E2E_HTTP_PORT` (18180), `MAILOS_E2E_GRPC_PORT` (18181), `MAILOS_E2E_IAM_PORT` (18190), `MAILOS_E2E_METRICS_PORT` (18182), `MAILOS_E2E_WORKER_METRICS_PORT` (18183), `MAILOS_E2E_ACS_PORT` (18184)
-- `MAILOS_E2E_CONSOLE_ORIGIN` (default `http://localhost:3200`): the one console's origin (CORS, and both OIDC clients' redirect URIs: `/api/auth/callback` for the workspace client, `/api/auth/platform/callback` for the platform client)
+- `MAILOS_E2E_CONSOLE_ORIGIN` (default `http://localhost:3200`): the one console's origin (CORS, and its one OIDC client's redirect URI `/api/auth/callback`)
 
 ## The server's environment
 
@@ -41,10 +41,10 @@ docker compose -f docker-compose.test.yaml down -v
 |---|---|---|
 | `APP_ENV` | `e2e` | Allows plaintext HTTP, gRPC and Postgres, and the hooks. `e2e` is in both `plaintextEnvironments` and `e2eHookEnvironments` in `config` |
 | `IAM_ISSUER` | the fake IAM, `http://127.0.0.1:18190` | Tokens and signatures verify against its discovery document and JWKS over HTTP |
-| `IAM_AUDIENCE`, `IAM_CONSOLE_AUDIENCES` | `mailos`, `mailos-console` | The fake IAM's defaults for `aud` and `client_id` |
+| `IAM_AUDIENCE` | `mailos` | Services' and applications' browser users' audience |
+| `MAILOS_CONSOLE_CLIENT_ID`, `MAILOS_CONSOLE_RESOURCE` | `mailos-console-client`, `mailos-console` | The console's one client (`azp`) and its tokens' one audience (IAM ADR 0001 D2): the fake IAM's defaults for user and platform tokens. A token with a `tid` is a workspace's (`/api/v1`), without one a platform account's (`/api/platform/v1`); the other API answers 404 |
 | `IAM_SERVICE_CLIENT_ID`, `IAM_SERVICE_TENANT_ID`, `IAM_SERVICE_TOPICS` | `mailos-iam`, a new UUID per `up`, `iam.*` | IAM's own client, seeded as the system application of that tenant (contract §1). Every other caller is an application a test registers |
 | `ACS_ENDPOINT`, `ACS_CLIENT_ID`, `ACS_TOKEN_URL`, `ACS_INSECURE` | the fake ACS (`127.0.0.1:18184`), `mailos-acs`, the fake IAM's `/oauth/token`, `true` | The platform API's checks and role writes go to the fake ACS over plaintext gRPC with a client-credentials token |
-| `PLATFORM_CLIENT_IDS` | `mailos-platform-console` | The platform console's client, the only `azp` the platform API accepts (contract C2). The fake IAM's platform tokens carry a passkey `acr` and a recent `auth_time` unless a test asks otherwise |
 | `KEY_MANAGER_MASTER_KEY` | random per work dir | Required everywhere |
 | `MAILOS_E2E_HOOKS`, `MAILOS_E2E_HOOKS_TOKEN` | `true`, random 48 characters | Capture mail, serve `/e2e/v1` |
 | `FEATURE_PUBSUB_INGEST`, `FEATURE_AUDIT_STREAM` | `false` | There is no broker in the stack (yet) |
@@ -73,14 +73,14 @@ The suite never needs a running IAM. `e2e/cmd/fakeiam` (build tag `e2e`) wraps `
 
 Tokens live 10 minutes. `extra` overrides any claim, for example an `exp` in the past.
 
-**OIDC provider mode** (`-oidc-client-id`, needs the mint routes; `e2e/run.sh` always turns it on for `mailos-console`, with the redirect URI `$MAILOS_E2E_CONSOLE_ORIGIN/api/auth/callback`): the console's BFF signs in through the fake IAM in its Playwright suite. Register a persona with `POST /test/oidc/users` (`{login_hint, sub, tid, org_id, roles, acr, email, name, auth_age_seconds}`), then send the browser to the console's `/api/auth/login?login_hint=<hint>`: authorize answers with a code at once (PKCE S256 required, exact redirect URIs, one-time codes), and the token endpoint, refresh rotation, userinfo, revocation, logout and IAM's step-up route (`{"mfa_code":"000000"}`) behave as IAM's do. `e2e/run.sh env` prints `MAILOS_E2E_OIDC_CLIENT_ID` and `MAILOS_E2E_OIDC_CLIENT_SECRET`. `MAILOS_E2E_READY_SECONDS` (default 60) is how long `up` waits for each process.
+**OIDC provider mode** (`-oidc-client-id`, needs the mint routes; `e2e/run.sh` always turns it on for the console's one client `mailos-console-client`, with the redirect URI `$MAILOS_E2E_CONSOLE_ORIGIN/api/auth/callback`): the console's BFF signs in through the fake IAM in its Playwright suite, workspace members and platform accounts alike. Register a persona with `POST /test/oidc/users` (`{login_hint, sub, tid, org_id, roles, acr, email, name, auth_age_seconds}`, or `"platform": true` and no `tid`, `org_id` or roles), then send the browser to the console's `/api/auth/login?login_hint=<hint>`: authorize answers with a code at once (PKCE S256 required, exact redirect URIs, one-time codes, `resource=mailos-console` and nothing else, else `error=invalid_target`), and the token endpoint, refresh rotation, revocation and logout behave as IAM's do. The tokens are console tokens in the persona's context (a `tid` or none; the id_token too); `/oauth/userinfo` and the IAM API refuse them (401 `invalid_token`), as the IAM does once the IAM is no audience. Switching workspace is a new authorization: re-register the persona with another `tid` first. `e2e/run.sh env` prints `MAILOS_E2E_OIDC_CLIENT_ID`, `MAILOS_E2E_OIDC_CLIENT_SECRET` and `MAILOS_E2E_OIDC_RESOURCE`. `MAILOS_E2E_READY_SECONDS` (default 60) is how long `up` waits for each process.
 
 **The platform plane** (contract C2, C5). The fake IAM also:
 - publishes an ACS approval key of its own at `/.well-known/acs-approval-jwks.json` and signs role attestations with it: `POST /test/attestations` signs any claims (`iss`, `aud mailos`, `iat`, `exp` +5 min and `jti` filled in; `null` removes one);
 - plays the IAM's PIM with `-mailos-url` (always on in `e2e/run.sh`): `POST /test/platform/roles` `{sub, role, action, active_seconds}` signs `add`/`remove` (eligibility) or `activate`/`end` (activation, `active_seconds` default 3600) for a platform account, delivers it to MailOS's `POST /api/platform/v1/role-attestations`, and answers `{status, body, attestation, record_id}` with MailOS's status (204 when applied);
-- mints platform tokens: `POST /test/tokens/platform` `{sub, acr, auth_age_seconds, client_id, email, jkt, extra}` (aud `mailos-platform`, no `tid`, `org_id`, `act` or roles);
+- mints platform-context console tokens: `POST /test/tokens/platform` `{sub, acr, auth_age_seconds, client_id, email, jkt, extra}` (aud `mailos-console`, `azp` the console, no `tid`, `org_id`, `act` or roles); a platform route answers 404 until the account holds an active role (`operate`), and each route judges the sign-in by its operation class;
 - issues `-acs-client-id` (`mailos-acs`) a token for `api://acs` at `POST /oauth/token` (`grant_type=client_credentials`);
-- signs platform administrators in to the console, with `-platform-oidc-client-id` (`e2e/run.sh`: `mailos-platform-console`, redirect URI `$MAILOS_E2E_CONSOLE_ORIGIN/api/auth/platform/callback`, post-logout URI `$MAILOS_E2E_CONSOLE_ORIGIN/`; the same console as the workspace client). It is a `platform_web` client: register a platform persona with `POST /test/oidc/users` `{login_hint, sub, email, name, acr, "platform": true}` (no `tid`, `org_id` or roles); the authorization request must carry `resource=mailos-platform` (else `error=invalid_target`), a persona with a `tid` gets `error=access_denied` ("only platform administrator accounts sign in to platform applications"), and the access token (also after refresh) is a platform token for `mailos-platform`. `e2e/run.sh env` prints `MAILOS_E2E_PLATFORM_OIDC_CLIENT_ID` and `MAILOS_E2E_PLATFORM_OIDC_CLIENT_SECRET`. Give the persona a role with `/test/platform/roles` (`add`, then `activate`) before it calls a guarded route.
+- signs platform accounts in to the console through the one client (above). Give the persona a role with `/test/platform/roles` (`add`, then `activate`) before it calls a platform route.
 
 ## The fake ACS (`e2e/cmd/fakeacs`)
 
