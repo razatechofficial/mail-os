@@ -20,12 +20,17 @@ import (
 type Config struct {
 	// Issuer is the IAM origin; discovery is {Issuer}/.well-known/openid-configuration.
 	Issuer string
-	// Audience is MailOS's resource identifier ("mailos").
+	// Audience is MailOS's resource identifier ("mailos") for services and
+	// the browser users of spa applications.
 	Audience string
-	// ConsoleAudiences are the console's client IDs, accepted on user tokens.
-	ConsoleAudiences []string
-	CacheTTL         time.Duration
-	ClockSkew        time.Duration
+	// ConsoleAudience is the console tokens' one audience
+	// (MAILOS_CONSOLE_RESOURCE) and ConsoleClientID the console's one
+	// client (MAILOS_CONSOLE_CLIENT_ID), its azp (IAM ADR 0001 D2, D12
+	// step 1). Without ConsoleClientID no console token is accepted.
+	ConsoleAudience string
+	ConsoleClientID string
+	CacheTTL        time.Duration
+	ClockSkew       time.Duration
 	// MinRefresh limits JWKS refetches for unknown kids (default 5s).
 	MinRefresh time.Duration
 	// JWKSURL reads keys from this key set instead of the discovery
@@ -40,12 +45,13 @@ type Config struct {
 
 // Verifier checks IAM-signed JWTs.
 type Verifier struct {
-	issuer           string
-	audience         string
-	consoleAudiences []string
-	skew             time.Duration
-	keys             *keySet
-	now              func() time.Time
+	issuer          string
+	audience        string
+	consoleAudience string
+	consoleClient   string
+	skew            time.Duration
+	keys            *keySet
+	now             func() time.Time
 }
 
 // NewVerifier builds a verifier. Keys are fetched on first use, so MailOS
@@ -73,12 +79,13 @@ func NewVerifier(cfg Config) *Verifier {
 	}
 	issuer := strings.TrimRight(strings.TrimSpace(cfg.Issuer), "/")
 	return &Verifier{
-		issuer:           issuer,
-		audience:         cfg.Audience,
-		consoleAudiences: cfg.ConsoleAudiences,
-		skew:             skew,
-		keys:             newKeySet(issuer, cfg.JWKSURL, ttl, minRefresh, client),
-		now:              now,
+		issuer:          issuer,
+		audience:        cfg.Audience,
+		consoleAudience: strings.TrimSpace(cfg.ConsoleAudience),
+		consoleClient:   strings.TrimSpace(cfg.ConsoleClientID),
+		skew:            skew,
+		keys:            newKeySet(issuer, cfg.JWKSURL, ttl, minRefresh, client),
+		now:             now,
 	}
 }
 
@@ -97,6 +104,12 @@ func (v *Verifier) Now() time.Time { return v.now() }
 // ErrInvalid wraps every reason a token is refused; the reason is logged,
 // never returned to the caller.
 var ErrInvalid = errors.New("invalid token")
+
+// ErrWrongContext is a valid console token of the other context (IAM ADR
+// 0001 D8, D12 step 2): a platform-context token (no tid) on the tenant
+// API, or a tenant-context token (a tid) on the platform API. It is
+// answered as an unknown path (404), never as "all tenants".
+var ErrWrongContext = errors.New("the console token's context is not this API's")
 
 // Kinds of signature refusal Verify reports beside ErrInvalid, so a caller
 // such as the message-signature verifier can name the reason.
@@ -185,14 +198,11 @@ func (v *Verifier) CheckTimes(claims map[string]any) error {
 // accessTokenTypes are RFC 9068's access token typ values; IAM issues at+jwt.
 var accessTokenTypes = []string{"at+jwt", "application/at+jwt"}
 
-// PlatformAudience is the platform API's resource (ADR 0001 §3.3, contract
-// C2): a token for it is a platform account's and is accepted on
-// /api/platform/v1 only.
-const PlatformAudience = "mailos-platform"
-
-// mailosAudiences are every audience the IAM issues for MailOS, today's
-// and the cutover's. A token names at most one of them.
-var mailosAudiences = []string{"mailos", "mailos-tenant", "mailos-send", PlatformAudience}
+// oldAudiences are the two-client audiences of the IAM's earlier MailOS
+// clients. No token for them is accepted (DEC-25: no overlap with the old
+// pairs); they still count as MailOS audiences, so a token naming one of
+// them beside another is refused everywhere.
+var oldAudiences = []string{"mailos-tenant", "mailos-send", "mailos-platform"}
 
 // tenantClaims are the claims that place a token in a tenant; a platform
 // token carries none of them, not even empty.
@@ -222,7 +232,7 @@ func (v *Verifier) accessClaims(ctx context.Context, raw string) (map[string]any
 	aud := Audiences(claims)
 	known := map[string]bool{}
 	for _, a := range aud {
-		if a == v.audience || slices.Contains(mailosAudiences, a) {
+		if a == v.audience || a == "mailos" || (v.consoleAudience != "" && a == v.consoleAudience) || slices.Contains(oldAudiences, a) {
 			known[a] = true
 		}
 	}
@@ -255,23 +265,73 @@ func identity(claims map[string]any) access.Principal {
 	return p
 }
 
-// Principal verifies an IAM access token for the tenant plane (/api/v1,
+// consoleToken reports whether aud and the client claims are the console's
+// (IAM ADR 0001 D2, D12 step 1): aud exactly the console audience, azp
+// the console's one client, a client_id beside it the same. ok is false
+// for every other token; err is set for a token naming the console
+// audience that is not exactly the console's.
+func (v *Verifier) consoleToken(claims map[string]any, aud []string) (ok bool, err error) {
+	if v.consoleAudience == "" || !slices.Contains(aud, v.consoleAudience) {
+		return false, nil
+	}
+	if v.consoleClient == "" {
+		return false, invalid("console tokens are not accepted: no console client is configured")
+	}
+	if len(aud) != 1 {
+		return false, invalid("a console token has one audience, not %v", aud)
+	}
+	azp := String(claims, "azp")
+	if azp != v.consoleClient {
+		return false, invalid("the console token's azp %q is not the console's client", azp)
+	}
+	if cid := String(claims, "client_id"); cid != "" && cid != azp {
+		return false, invalid("the console token's client_id %q is not its azp", cid)
+	}
+	return true, nil
+}
+
+// consoleContext is a verified console token's context (IAM ADR 0001 D8):
+// a tid names one workspace; no tid is the platform context, and then the
+// token carries no tenant claim at all, not even empty. A person, never a
+// client, is the subject.
+func consoleContext(claims map[string]any, p *access.Principal) (tenant bool, err error) {
+	if uuid.Validate(p.Subject) != nil {
+		return false, invalid("the console token's sub is not a user UUID")
+	}
+	if _, has := claims["tid"]; has {
+		if p.TenantID == "" || uuid.Validate(p.TenantID) != nil {
+			return false, invalid("the console token's tid is not a tenant UUID")
+		}
+		return true, nil
+	}
+	for _, k := range tenantClaims {
+		if _, has := claims[k]; has {
+			return false, invalid("a console token without tid carries %s", k)
+		}
+	}
+	return false, nil
+}
+
+// Principal verifies an IAM access token for the tenant API (/api/v1,
 // gRPC) and returns who it names.
 //
 //   - A service token (client credentials) has sub "client:<client_id>" and
-//     must carry aud = Audience exactly (contract §1).
-//   - A user token must name the MailOS audience or one of the console's
-//     client IDs, and carry the tenant (tid). Its roles claim is ignored.
+//     must carry aud = Audience (contract §1).
+//   - A console token (aud exactly the console audience, azp the console's
+//     client) in tenant context (a tid) is a workspace member's. The same
+//     token in platform context (no tid) is ErrWrongContext: the tenant
+//     API answers 404, never "all tenants".
+//   - Any other user token must name Audience and carry a tid: the browser
+//     user of an application (Callers.ResolveBrowser decides; a token of a
+//     client that is no application is refused there). No roles claim
+//     is read: ACS decides.
 //
-// A platform token (aud mailos-platform) and a security event token
-// presented as an access token are refused.
+// A token of an old two-client audience, and a security event token
+// presented as an access token, are refused.
 func (v *Verifier) Principal(ctx context.Context, raw string) (access.Principal, error) {
 	claims, aud, err := v.accessClaims(ctx, raw)
 	if err != nil {
 		return access.Principal{}, err
-	}
-	if slices.Contains(aud, PlatformAudience) {
-		return access.Principal{}, invalid("a platform token is not accepted on the tenant plane")
 	}
 	p := identity(claims)
 	sub := p.Subject
@@ -285,22 +345,36 @@ func (v *Verifier) Principal(ctx context.Context, raw string) (access.Principal,
 		}
 	}
 
+	console, err := v.consoleToken(claims, aud)
+	if err != nil {
+		return access.Principal{}, err
+	}
+	if console {
+		tenant, err := consoleContext(claims, &p)
+		if err != nil {
+			return access.Principal{}, err
+		}
+		if !tenant {
+			return access.Principal{}, fmt.Errorf("%w: a platform-context token on the tenant API", ErrWrongContext)
+		}
+		p.Kind, p.Console, p.ClientID, p.Subject = access.KindUser, true, v.consoleClient, strings.ToLower(p.Subject)
+		return p, nil
+	}
+	if !slices.Contains(aud, v.audience) {
+		return access.Principal{}, invalid("token audience %v", aud)
+	}
 	if clientID, ok := strings.CutPrefix(sub, "client:"); ok {
 		if clientID == "" || (p.ClientID != "" && p.ClientID != clientID) {
 			return access.Principal{}, invalid("service token client_id does not match sub")
-		}
-		if !slices.Contains(aud, v.audience) {
-			return access.Principal{}, invalid("service token audience %v", aud)
 		}
 		p.Kind = access.KindService
 		p.ClientID = clientID
 		return p, nil
 	}
-
-	if !slices.Contains(aud, v.audience) && !slices.ContainsFunc(aud, func(a string) bool {
-		return slices.Contains(v.consoleAudiences, a)
-	}) {
-		return access.Principal{}, invalid("user token audience %v", aud)
+	// The console's client never obtains a token for the services'
+	// audience: such a token is an old pair (DEC-25).
+	if p.ClientID == "" || (v.consoleClient != "" && strings.EqualFold(p.ClientID, v.consoleClient)) {
+		return access.Principal{}, invalid("user token for %v of client %q", aud, p.ClientID)
 	}
 	if p.TenantID == "" {
 		return access.Principal{}, invalid("user token without tid")
@@ -311,48 +385,42 @@ func (v *Verifier) Principal(ctx context.Context, raw string) (access.Principal,
 	return p, nil
 }
 
-// PlatformPrincipal verifies an IAM access token for the platform plane
-// (/api/platform/v1, contract C2) and returns the platform account it
-// names. The token's aud is exactly mailos-platform (a string or a
-// one-element array); it names a person (sub a user UUID, never a client);
-// it carries no tenant or organization claim and no act; it names its
-// client as azp (a client_id beside it must agree). Every other token,
-// tenant user, service, lockbox operator, is refused. Roles are not read
-// from the token: ACS decides.
+// PlatformPrincipal verifies an IAM access token for the platform API
+// (/api/platform/v1) and returns the platform account it names: a console
+// token (aud exactly the console audience, azp the console's client) in
+// platform context, that is with no tid and no tenant or organization
+// claim at all, naming a person (sub a user UUID) and carrying no act.
+// The same token in tenant context is ErrWrongContext (404). Every other
+// token, service, application user or old platform token, is refused.
+// Roles are not read from the token: ACS decides; the sign-in is the
+// operation's assurance check, not this one's.
 func (v *Verifier) PlatformPrincipal(ctx context.Context, raw string) (access.Principal, error) {
 	claims, aud, err := v.accessClaims(ctx, raw)
 	if err != nil {
 		return access.Principal{}, err
 	}
-	if len(aud) != 1 || aud[0] != PlatformAudience {
-		return access.Principal{}, invalid("platform token audience %v is not exactly %s", aud, PlatformAudience)
+	console, err := v.consoleToken(claims, aud)
+	if err != nil {
+		return access.Principal{}, err
 	}
-	for _, k := range tenantClaims {
-		if _, has := claims[k]; has {
-			return access.Principal{}, invalid("a platform token carries %s", k)
-		}
-	}
-	if _, has := claims["act"]; has {
-		return access.Principal{}, invalid("a platform token carries act")
+	if !console {
+		return access.Principal{}, invalid("platform API token audience %v is not the console's", aud)
 	}
 	p := identity(claims)
-	if uuid.Validate(p.Subject) != nil {
-		return access.Principal{}, invalid("platform token sub is not a user UUID")
+	p.TenantID = strings.ToLower(String(claims, "tid"))
+	tenant, err := consoleContext(claims, &p)
+	if err != nil {
+		return access.Principal{}, err
 	}
-	// The IAM names a platform application's client as azp (contract C2);
-	// the client is read from it alone, and a client_id beside it must
-	// agree. Which clients the platform plane accepts is the sign-in
-	// rule's (access.PlatformSignIn).
-	azp := String(claims, "azp")
-	if azp == "" {
-		return access.Principal{}, invalid("a platform token names no azp")
+	if tenant {
+		return access.Principal{}, fmt.Errorf("%w: a tenant-context token on the platform API", ErrWrongContext)
 	}
-	if cid := String(claims, "client_id"); cid != "" && !strings.EqualFold(cid, azp) {
-		return access.Principal{}, invalid("platform token client_id %q is not its azp %q", cid, azp)
+	if _, has := claims["act"]; has {
+		return access.Principal{}, invalid("a platform-context token carries act")
 	}
-	p.ClientID = azp
+	p.ClientID = v.consoleClient
 	p.Subject = strings.ToLower(p.Subject)
-	p.Kind = access.KindPlatform
+	p.Kind, p.Console = access.KindPlatform, true
 	return p, nil
 }
 

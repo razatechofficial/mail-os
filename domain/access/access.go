@@ -79,8 +79,8 @@ type Kind string
 const (
 	KindUser    Kind = "user"
 	KindService Kind = "service"
-	// KindPlatform is a platform account on the platform API (ADR 0001
-	// §3.3): a token for aud mailos-platform with no tenant. It holds no
+	// KindPlatform is a platform account on the platform API (IAM ADR 0001
+	// D8): a console token in platform context, with no tenant. It holds no
 	// tenant permission at all; ACS decides each platform route.
 	KindPlatform Kind = "platform"
 )
@@ -117,6 +117,10 @@ type Principal struct {
 	// Delegated marks a token someone acts with on the subject's behalf
 	// (RFC 8693 act): it never proves the subject re-authenticated.
 	Delegated bool
+	// Console marks a token of the MailOS console's one client (IAM ADR
+	// 0001 D2): aud exactly the console audience, azp the console. It is
+	// never an application's token.
+	Console bool
 }
 
 // IsService reports a service caller.
