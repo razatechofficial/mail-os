@@ -63,7 +63,7 @@ func router(t *testing.T) (*fakeiam.IAM, *gin.Engine, *tenants, *auditLog) {
 		Tenants:  ten, Audit: log,
 		Apps: appstest.New(appstest.Server("mailos-iam", tenant, "iam.*"), appstest.Server("core-banking", tenant, "bank.*"), spaApp()),
 	}
-	g := Guard{StepUp: access.StepUpPolicy{MaxAge: 5 * time.Minute, ACR: access.ACRMFA}, Audit: log}
+	g := Guard{Audit: log}
 	r := gin.New()
 	api := r.Group("/api/v1", RequestID(), auth.Required())
 	ok := func(c *gin.Context) { c.JSON(200, gin.H{"success": true}) }
@@ -178,6 +178,11 @@ func TestApplicationCallers(t *testing.T) {
 	}
 }
 
+// TestStepUp: MX4. A permitted person whose sign-in is too old or too
+// weak for a sensitive operation gets RFC 9470's 401
+// insufficient_user_authentication with max_age and/or acr_values (AT-24,
+// AT-25); one without the permission gets 403 and no challenge (AT-30); a
+// delegated token is 403 (a new sign-in cannot help).
 func TestStepUp(t *testing.T) {
 	iam, r, _, log := router(t)
 	fresh := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_template_publisher"}})
@@ -186,20 +191,38 @@ func TestStepUp(t *testing.T) {
 	}
 	stale := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_template_publisher"}, AuthAge: 10 * time.Minute})
 	w := call(r, "POST", "/api/v1/templates/t1/publish", stale)
-	if w.Code != 403 || code(w) != "STEP_UP_REQUIRED" {
+	if w.Code != 401 || code(w) != "INSUFFICIENT_USER_AUTHENTICATION" {
 		t.Fatalf("stale sign-in: %d %s", w.Code, w.Body)
 	}
 	scheme, ch, ok := stepup.Parse(w.Header().Get("WWW-Authenticate"))
-	if !ok || scheme != "Bearer" || ch.MaxAge != 5*time.Minute {
+	if !ok || scheme != "Bearer" || ch.MaxAge != 5*time.Minute || len(ch.ACRValues) != 0 {
 		t.Fatalf("challenge %q", w.Header().Get("WWW-Authenticate"))
 	}
 	weak := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_template_publisher"}, ACR: access.ACRPassword})
 	w = call(r, "POST", "/api/v1/templates/t1/publish", weak)
-	if _, ch, _ := stepup.Parse(w.Header().Get("WWW-Authenticate")); w.Code != 403 || len(ch.ACRValues) != 1 || ch.ACRValues[0] != access.ACRMFA {
+	if _, ch, _ := stepup.Parse(w.Header().Get("WWW-Authenticate")); w.Code != 401 || len(ch.ACRValues) != 1 || ch.ACRValues[0] != access.ACRMFA {
 		t.Fatalf("password-only sign-in: %d %q", w.Code, w.Header().Get("WWW-Authenticate"))
+	}
+	aal3 := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_template_publisher"}, ACR: access.ACRAAL3})
+	if w := call(r, "POST", "/api/v1/templates/t1/publish", aal3); w.Code != 200 {
+		t.Fatalf("aal3 sign-in (AT-70): %d %s", w.Code, w.Body)
+	}
+	phrh := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_template_publisher"}, ACR: "phrh"})
+	if w := call(r, "POST", "/api/v1/templates/t1/publish", phrh); w.Code != 401 {
+		t.Fatalf("phrh sign-in (AT-41): %d %s", w.Code, w.Body)
+	}
+	delegated := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_template_publisher"},
+		Extra: map[string]any{"act": map[string]any{"sub": "someone"}}})
+	if w := call(r, "POST", "/api/v1/templates/t1/publish", delegated); w.Code != 403 || w.Header().Get("WWW-Authenticate") != "" {
+		t.Fatalf("delegated: %d %q", w.Code, w.Header().Get("WWW-Authenticate"))
 	}
 	if !contains(log.actions, "step_up_required") {
 		t.Fatal("step-up refusal not audited")
+	}
+	// AT-30: no permission, stale and weak: 403, no challenge.
+	viewer := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_viewer"}, ACR: access.ACRPassword, AuthAge: time.Hour})
+	if w := call(r, "POST", "/api/v1/templates/t1/publish", viewer); w.Code != 403 || code(w) != "FORBIDDEN" || w.Header().Get("WWW-Authenticate") != "" {
+		t.Fatalf("no permission: %d %s %q", w.Code, w.Body, w.Header().Get("WWW-Authenticate"))
 	}
 }
 

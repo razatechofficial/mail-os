@@ -228,7 +228,12 @@ func (c *Container) buildCore(ctx context.Context) error {
 		Verifier: c.Verifier, DPoP: dpop.NewVerifier(c.Redis, time.Minute), Tenants: c.Tenants, Audit: c.Audit,
 		TrustForwarded: len(cfg.HTTP.TrustedProxies) > 0,
 	}
-	c.Guard = middleware.Guard{StepUp: access.StepUpPolicy{MaxAge: cfg.StepUp.MaxAge, ACR: cfg.StepUp.ACR}, Audit: c.Audit}
+	ops, err := access.NewOperations(access.TenantAssurance{Floor: cfg.StepUp.TenantACR, SessionMaxAge: cfg.StepUp.TenantMaxAge,
+		SensitiveACR: cfg.StepUp.ACR, SensitiveMaxAge: cfg.StepUp.MaxAge})
+	if err != nil {
+		return fmt.Errorf("operation table: %w", err)
+	}
+	c.Guard = middleware.Guard{Operations: ops, Audit: c.Audit}
 	c.GRPCAuth = &grpctransport.Auth{Verifier: c.Verifier}
 
 	c.Routes = append(c.Routes,
