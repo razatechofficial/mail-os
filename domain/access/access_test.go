@@ -168,3 +168,21 @@ func TestPlatformPrincipalHasNoTenantPermission(t *testing.T) {
 		t.Fatal("tenant principals reported as platform")
 	}
 }
+
+// MX5: urn:iam:acr:aal3 satisfies every weaker request; nothing weaker
+// satisfies it; the EAP phrh alias and unknown values satisfy nothing.
+func TestACRSatisfiesAAL3(t *testing.T) {
+	for _, want := range []string{ACRPassword, ACRMFA, ACRPhishingResistant, ACRAAL3} {
+		if !ACRSatisfies(ACRAAL3, want) {
+			t.Errorf("aal3 does not satisfy %s", want)
+		}
+	}
+	for _, got := range []string{ACRPassword, ACRMFA, ACRPhishingResistant, "phrh", "urn:openid:eap:acr:phrh", ""} {
+		if ACRSatisfies(got, ACRAAL3) {
+			t.Errorf("%q satisfies aal3", got)
+		}
+	}
+	if ACRSatisfies("phrh", ACRPassword) {
+		t.Error("phrh satisfies password")
+	}
+}

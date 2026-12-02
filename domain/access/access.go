@@ -242,20 +242,20 @@ const (
 	ACRPassword          = "urn:iam:acr:password"
 	ACRMFA               = "urn:iam:acr:mfa"
 	ACRPhishingResistant = "urn:iam:acr:phishing-resistant"
+	// ACRAAL3 is the IAM's verified AAL3 (IAM ADR 0001 D9, SU2), ranked
+	// above phishing-resistant. No other label is AAL3: the OpenID EAP
+	// "phrh" alias, like every value not listed here, ranks 0 (AT-41).
+	ACRAAL3 = "urn:iam:acr:aal3"
 )
 
-func acrRank(acr string) int {
-	switch acr {
-	case ACRPassword:
-		return 1
-	case ACRMFA:
-		return 2
-	case ACRPhishingResistant:
-		return 3
-	default:
-		return 0
-	}
-}
+var acrRanks = map[string]int{ACRPassword: 1, ACRMFA: 2, ACRPhishingResistant: 3, ACRAAL3: 4}
+
+// acrRank is acr's rank: password 1 < mfa 2 < phishing-resistant 3 <
+// aal3 4; unknown 0. Never an exact-string comparison (MX5).
+func acrRank(acr string) int { return acrRanks[acr] }
+
+// ACRRank is acr's rank (0 for a value the IAM does not assert).
+func ACRRank(acr string) int { return acrRank(acr) }
 
 // ACRSatisfies reports whether a sign-in at got is at least as strong as want.
 func ACRSatisfies(got, want string) bool {
