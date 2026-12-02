@@ -83,12 +83,12 @@ func TestUnaryAuthRefusesApplicationUserTokens(t *testing.T) {
 		_, err := a.Unary()(ctx, nil, info, h)
 		return err
 	}
-	browser := iam.UserToken(fakeiam.User{Tenant: tenant, ClientID: "portal-web", Roles: []string{"mailos_admin"},
+	browser := iam.UserToken(fakeiam.User{Tenant: tenant, ClientID: "portal-web",
 		Extra: map[string]any{"scope": "mailos.send.self"}})
 	if err := call(browser); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("spa user over gRPC: %v", err)
 	}
-	if err := call(iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_operator"}})); err != nil {
+	if err := call(iam.UserToken(fakeiam.User{Tenant: tenant})); err != nil {
 		t.Fatalf("console user: %v", err)
 	}
 }

@@ -150,12 +150,13 @@ func (f *IAM) Sign(key Key, typ string, claims map[string]any) string {
 	return out
 }
 
-// User describes a console user's access token.
+// User describes a console user's access token. It carries no roles: a
+// person's MailOS permissions are ACS's (IAM ADR 0001 2b, T1); a test that
+// needs a roles claim sets it in Extra.
 type User struct {
 	Subject  string // defaults to a new UUID
 	Tenant   string
 	Org      string
-	Roles    []string
 	ACR      string        // defaults to urn:iam:acr:mfa
 	AuthAge  time.Duration // how long ago the user signed in (default 1 minute)
 	Audience any           // defaults to "mailos"
@@ -186,7 +187,7 @@ func (f *IAM) UserToken(u User) string {
 		"iss": f.Issuer, "sub": u.Subject, "aud": u.Audience, "client_id": u.ClientID,
 		"iat": now.Unix(), "exp": now.Add(10 * time.Minute).Unix(), "jti": uuid.NewString(),
 		"auth_time": now.Add(-u.AuthAge).Unix(), "acr": u.ACR, "amr": []string{"pwd", "otp"},
-		"sid": uuid.NewString(), "roles": u.Roles,
+		"sid": uuid.NewString(),
 	}
 	if u.Tenant != "" {
 		claims["tid"] = u.Tenant

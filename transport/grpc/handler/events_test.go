@@ -140,7 +140,7 @@ func TestDispatchEventOverGRPCRefusals(t *testing.T) {
 	}{
 		"no token":       {context.Background(), req, codes.Unauthenticated},
 		"unknown client": {withToken(iam.ServiceToken("crm", tenant)), req, codes.PermissionDenied},
-		"user token":     {withToken(iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_admin"}})), req, codes.PermissionDenied},
+		"user token":     {withToken(iam.UserToken(fakeiam.User{Tenant: tenant})), req, codes.PermissionDenied},
 		"wrong topic": {withToken(iam.ServiceToken("iam", tenant)),
 			&v1.DispatchEventRequest{Type: "mailos.campaign", Data: resetData}, codes.PermissionDenied},
 		"not JSON": {withToken(iam.ServiceToken("iam", tenant)),
