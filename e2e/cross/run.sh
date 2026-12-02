@@ -109,7 +109,22 @@ up() {
   "${DC[@]}" up -d --no-deps acs
   ready 27694 /readyz acs
   "${DC[@]}" up -d --wait --wait-timeout 300 ic
+  console_app
   "${DC[@]}" ps
+}
+
+# console_app registers the MailOS Console application on the IAM as a
+# deployment does (iam-init console --product mailos): platform-owned, its
+# product API mailos-console, one oidc_web client, UNFLAGGED. Setup then
+# flags it, sets its platform permission and enables MailOS for the home
+# workspace under four eyes (two platform owners). The result (IDs only,
+# never the secret) goes to /work/mailos-console.json for setup.
+console_app() {
+  "${DC[@]}" exec -T iam bash -c 'set -a; . /secrets/env/iam.env; set +a
+    export MAILOS_CONSOLE_URL=http://localhost:27685 MAILOS_CONSOLE_CLIENT_SECRET="$(cat /secrets/iam/mailos-console.secret)"
+    /work/bin/init console --product mailos --json > /work/mailos-console.out && sed -n "/^{/,\$p" /work/mailos-console.out > /work/mailos-console.json'
+  cp "$CROSS_HOME/work/iam/mailos-console.json" "$CROSS_HOME/work/state/mailos-console.json"
+  echo "MailOS Console application registered (unflagged)"
 }
 
 pw() { # Playwright in the pw service: run.sh's project, then a JSON report
