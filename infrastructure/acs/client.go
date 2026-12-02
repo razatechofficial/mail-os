@@ -126,6 +126,9 @@ type Subject struct {
 // User is the core user subject.
 func User(id string) Subject { return Subject{Type: "user", ID: id} }
 
+// TeamMembers is the core team userset team:<id>#member.
+func TeamMembers(id string) Subject { return Subject{Type: "team", ID: id, Relation: "member"} }
+
 // Relationship is one stored relationship; ExpiresAt is zero when it does
 // not expire.
 type Relationship struct {
@@ -163,6 +166,28 @@ type Filter struct {
 // 503 and fail closed.
 var ErrUnavailable = errors.New("the authorization service is unavailable")
 
+// ACS's refusal reasons for a tenant scope (the tenant plane).
+const (
+	// ReasonTenantMismatch: MailOS is not bound (installed) in the tenant.
+	ReasonTenantMismatch = "TENANT_MISMATCH"
+	// ReasonSubjectNotInTenant: a core subject is not in the tenant (a user
+	// who is no member, another tenant's team or enablement).
+	ReasonSubjectNotInTenant = "SUBJECT_NOT_IN_TENANT"
+)
+
+// Typed refusals of a tenant scope; errors.Is matches a RefusedError of
+// the reason. Neither is an outage: the tenant plane answers 404 (not
+// enabled there, or not this person's workspace), never 503 or allow.
+var (
+	// ErrNotBound: MailOS has no ACS binding in the tenant (TENANT_MISMATCH),
+	// so MailOS is not enabled there as far as ACS knows. Worth an alert:
+	// the IAM's enablement creates the binding.
+	ErrNotBound = errors.New("mailos has no ACS binding in the tenant")
+	// ErrSubjectNotInTenant: the subject is not in the tenant
+	// (SUBJECT_NOT_IN_TENANT).
+	ErrSubjectNotInTenant = errors.New("the subject is not in the tenant")
+)
+
 // RefusedError is ACS refusing the request itself (its grant, its
 // validation): retrying the same request does not help.
 type RefusedError struct {
@@ -173,6 +198,17 @@ type RefusedError struct {
 
 func (e *RefusedError) Error() string {
 	return fmt.Sprintf("acs refused (%s %s): %s", e.Code, e.Reason, e.Message)
+}
+
+// Is matches the typed refusals by ACS's reason.
+func (e *RefusedError) Is(target error) bool {
+	switch target {
+	case ErrNotBound:
+		return e.Reason == ReasonTenantMismatch
+	case ErrSubjectNotInTenant:
+		return e.Reason == ReasonSubjectNotInTenant
+	}
+	return false
 }
 
 // Reason is ACS's refusal reason of err, "" when err is no refusal.
