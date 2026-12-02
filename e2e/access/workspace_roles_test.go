@@ -73,7 +73,7 @@ func TestWorkspaceRoleAssignment(t *testing.T) {
 	wsAdmin2.ExpectError(t, http.StatusConflict, "CONFLICT", http.MethodPost, "/api/v1/roles/requests/"+id+"/approve", nil)
 
 	harness.Eventually(t, "the role changes in the audit log", 10*time.Second, func() bool {
-		log := mailosAdmin.Expect(t, http.StatusOK, http.MethodGet, "/api/v1/analytics/audit-logs?limit=100", nil).String()
+		log := mailosAdmin.Expect(t, http.StatusOK, http.MethodGet, "/api/v1/analytics/audit-logs?resource=workspace_role&limit=100", nil).String()
 		return strings.Contains(log, "workspace_role.granted") && strings.Contains(log, "workspace_role.revoked") &&
 			strings.Contains(log, "workspace_role.requested")
 	})
