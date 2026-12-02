@@ -261,7 +261,7 @@ func identity(claims map[string]any) access.Principal {
 //   - A service token (client credentials) has sub "client:<client_id>" and
 //     must carry aud = Audience exactly (contract §1).
 //   - A user token must name the MailOS audience or one of the console's
-//     client IDs, and carry the tenant (tid).
+//     client IDs, and carry the tenant (tid). Its roles claim is ignored.
 //
 // A platform token (aud mailos-platform) and a security event token
 // presented as an access token are refused.
@@ -305,12 +305,9 @@ func (v *Verifier) Principal(ctx context.Context, raw string) (access.Principal,
 	if p.TenantID == "" {
 		return access.Principal{}, invalid("user token without tid")
 	}
+	// A person's permissions are ACS's (the guard asks); a roles claim,
+	// if the IAM still releases one, is never read.
 	p.Kind = access.KindUser
-	for _, r := range Strings(claims, "roles") {
-		if role, ok := access.ParseRole(r); ok && !slices.Contains(p.Roles, role) {
-			p.Roles = append(p.Roles, role)
-		}
-	}
 	return p, nil
 }
 

@@ -1,41 +1,19 @@
-// Package access holds who may do what in MailOS: the IAM roles the console
-// releases (contract §5), the permissions each grants, and the
-// authenticated principal behind a request. Which service clients may call
-// is the application registry's decision (domain/application).
+// Package access holds the vocabulary of who may do what in MailOS: the
+// permissions the routes are guarded by, the operation table, and the
+// authenticated principal behind a request. Which permissions a console
+// user holds is ACS's decision (domain/workspacerole, IAM ADR 0001 2b),
+// never the token's; which a service client holds is the application
+// registry's (domain/application).
 package access
 
 import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 )
 
-// Role is an IAM role released in the access token's roles claim.
-type Role string
-
-// MailOS roles (contract §5). A token without one of them has no access.
-const (
-	RoleAdmin             Role = "mailos_admin"
-	RoleTemplateEditor    Role = "mailos_template_editor"
-	RoleTemplatePublisher Role = "mailos_template_publisher"
-	RoleOperator          Role = "mailos_operator"
-	RoleAuditor           Role = "mailos_auditor"
-	RoleViewer            Role = "mailos_viewer"
-)
-
-// Roles lists every MailOS role, most privileged first.
-var Roles = []Role{RoleAdmin, RoleTemplateEditor, RoleTemplatePublisher, RoleOperator, RoleAuditor, RoleViewer}
-
-// ParseRole reports whether s is a MailOS role. IAM releases every role the
-// user holds; only these mean anything here.
-func ParseRole(s string) (Role, bool) {
-	r := Role(strings.TrimSpace(s))
-	return r, slices.Contains(Roles, r)
-}
-
-// Permission is one action a role allows.
+// Permission is one action a route is guarded by.
 type Permission string
 
 // Permissions. Read permissions never include message bodies: reading a
@@ -90,65 +68,6 @@ const (
 	PermEventsDispatch Permission = "events:dispatch"
 )
 
-// readOnly is what every role may read: everything except message bodies
-// and the audit log.
-var readOnly = []Permission{
-	PermTemplatesRead, PermProvidersRead, PermDomainsRead, PermWebhooksRead, PermSettingsRead,
-	PermMessagesRead, PermSuppressionsRead, PermContactsRead, PermCampaignsRead, PermAnalyticsRead,
-	PermApplicationsRead,
-}
-
-func with(base []Permission, extra ...Permission) []Permission {
-	return append(slices.Clone(base), extra...)
-}
-
-// rolePermissions is contract §5's table.
-var rolePermissions = map[Role][]Permission{
-	RoleAdmin: with(readOnly,
-		PermTemplatesEdit, PermTemplatesPublish, PermTemplatesTest, PermTemplatesDelete, PermBrandingEdit,
-		PermProvidersManage, PermProvidersTest, PermDomainsManage, PermWebhooksManage, PermSettingsManage, PermRolesView,
-		PermMessageBodies, PermMessagesOperate, PermMessagesSend, PermSuppressionsEdit, PermContactsManage,
-		PermCampaignsManage, PermApplicationsManage, PermAuditRead, PermAuditExport),
-	RoleTemplateEditor:    with(readOnly, PermTemplatesEdit, PermTemplatesTest),
-	RoleTemplatePublisher: with(readOnly, PermTemplatesPublish, PermTemplatesTest),
-	RoleOperator: with(readOnly, PermMessagesOperate, PermMessagesSend, PermMessageBodies, PermSuppressionsEdit,
-		PermContactsManage, PermCampaignsManage),
-	RoleAuditor: with(readOnly, PermMessageBodies, PermAuditRead, PermAuditExport),
-	RoleViewer:  slices.Clone(readOnly),
-}
-
-// stepUpPermissions need a fresh multi-factor sign-in (contract §5):
-// credential, domain and DKIM changes, publishing, reading or exporting
-// message bodies, audit export, the security settings themselves, and the
-// applications that decide which clients may send.
-var stepUpPermissions = map[Permission]bool{
-	PermProvidersManage:    true,
-	PermDomainsManage:      true,
-	PermWebhooksManage:     true,
-	PermTemplatesPublish:   true,
-	PermMessageBodies:      true,
-	PermAuditExport:        true,
-	PermSettingsManage:     true,
-	PermApplicationsManage: true,
-}
-
-// NeedsStepUp reports whether p needs a fresh multi-factor sign-in.
-func NeedsStepUp(p Permission) bool { return stepUpPermissions[p] }
-
-// PermissionsOf is the union of the roles' permissions.
-func PermissionsOf(roles []Role) []Permission {
-	var out []Permission
-	for _, r := range roles {
-		for _, p := range rolePermissions[r] {
-			if !slices.Contains(out, p) {
-				out = append(out, p)
-			}
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
 // Kind is who is calling: a person through the tenant console, a service,
 // or a platform account through the platform console.
 type Kind string
@@ -170,11 +89,9 @@ type Principal struct {
 	Subject string
 	// ClientID is the service's OAuth client, or the client a user's token
 	// was issued to.
-	ClientID string
-	TenantID string
-	OrgID    string
-	// Roles are the MailOS roles among the token's roles; a service has none.
-	Roles     []Role
+	ClientID  string
+	TenantID  string
+	OrgID     string
 	ACR       string
 	AMR       []string
 	AuthTime  time.Time
@@ -191,8 +108,8 @@ type Principal struct {
 	// ApplicationID is the MailOS application the token's client is; set
 	// for services and for browser users of a spa application.
 	ApplicationID string
-	// SelfService marks a browser user of a spa application: whatever
-	// roles the token carries, it may only send to itself.
+	// SelfService marks a browser user of a spa application: it may only
+	// send to itself.
 	SelfService bool
 	// Delegated marks a token someone acts with on the subject's behalf
 	// (RFC 8693 act): it never proves the subject re-authenticated.
@@ -205,24 +122,18 @@ func (p Principal) IsService() bool { return p.Kind == KindService }
 // IsPlatform reports a platform account (the platform API's only caller).
 func (p Principal) IsPlatform() bool { return p.Kind == KindPlatform }
 
-// Can reports whether the principal's roles allow perm. A service holds
-// PermEventsDispatch and PermMessagesSend, narrowed by its application; a
-// browser user of a spa application holds only PermMessagesSendSelf; a
-// platform account holds no tenant permission, whatever its token says.
+// Can is the application registry's decision for a principal ACS does
+// not decide: a service holds PermEventsDispatch and PermMessagesSend,
+// narrowed by its application; a browser user of a spa application holds
+// only PermMessagesSendSelf; a platform account holds no tenant
+// permission. A console user holds nothing here: their permissions are
+// ACS's (the guard asks).
 func (p Principal) Can(perm Permission) bool {
-	if p.IsPlatform() {
-		return false
-	}
-	if p.IsService() {
+	switch {
+	case p.IsService():
 		return perm == PermEventsDispatch || perm == PermMessagesSend
-	}
-	if p.SelfService {
+	case p.SelfService && p.Kind == KindUser:
 		return perm == PermMessagesSendSelf
-	}
-	for _, r := range p.Roles {
-		if slices.Contains(rolePermissions[r], perm) {
-			return true
-		}
 	}
 	return false
 }
@@ -265,33 +176,9 @@ func ACRSatisfies(got, want string) bool {
 	return acrRank(want) > 0 && acrRank(got) >= acrRank(want)
 }
 
-// StepUpPolicy is the fresh-MFA rule.
-type StepUpPolicy struct {
-	MaxAge time.Duration
-	ACR    string
-}
-
-// Step-up refusals; the transport turns them into the RFC 9470 challenge.
-var (
-	ErrStepUpStale     = errors.New("a more recent sign-in is required")
-	ErrStepUpWeak      = errors.New("a sign-in with a second factor is required")
-	ErrStepUpDelegated = errors.New("this operation cannot be done on someone else's behalf")
-)
-
-// Check refuses a delegated token, a sign-in older than MaxAge (or with no
-// auth_time) and one weaker than ACR.
-func (s StepUpPolicy) Check(p Principal, now time.Time) error {
-	if p.Delegated {
-		return ErrStepUpDelegated
-	}
-	if p.AuthTime.IsZero() || now.Sub(p.AuthTime) > s.MaxAge {
-		return ErrStepUpStale
-	}
-	if !ACRSatisfies(p.ACR, s.ACR) {
-		return ErrStepUpWeak
-	}
-	return nil
-}
+// ErrStepUpDelegated refuses a delegated token (RFC 8693 act) on a
+// sensitive operation: it never proves the subject signed in.
+var ErrStepUpDelegated = errors.New("this operation cannot be done on someone else's behalf")
 
 type principalKey struct{}
 
