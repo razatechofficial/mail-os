@@ -10,12 +10,15 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	"github.com/razatechofficial/mail-os/application/applications/appstest"
 	"github.com/razatechofficial/mail-os/domain/access"
 	domainapp "github.com/razatechofficial/mail-os/domain/application"
+	"github.com/razatechofficial/mail-os/domain/workspacerole"
 	"github.com/razatechofficial/mail-os/infrastructure/dpop"
 	"github.com/razatechofficial/mail-os/infrastructure/jwt"
+	"github.com/razatechofficial/mail-os/internal/testutil/fakeacs"
 	"github.com/razatechofficial/mail-os/internal/testutil/fakeiam"
 	"github.com/razatechofficial/mail-os/pkg/stepup"
 )
@@ -52,18 +55,42 @@ type noReplay struct{}
 
 func (noReplay) ClaimOnce(context.Context, string, time.Duration) (bool, error) { return true, nil }
 
-func router(t *testing.T) (*fakeiam.IAM, *gin.Engine, *tenants, *auditLog) {
+// world is a tenant API behind the real authentication and guard, with
+// the tenant plane in an in-memory ACS.
+type world struct {
+	iam *fakeiam.IAM
+	r   *gin.Engine
+	ten *tenants
+	log *auditLog
+	ws  *fakeacs.Workspaces
+}
+
+// user mints a console user's token for a new member of the tenant
+// holding roles in ACS (the token carries none).
+func (w *world) user(u fakeiam.User, roles ...workspacerole.Role) string {
+	if u.Subject == "" {
+		u.Subject = uuid.NewString()
+	}
+	if u.Tenant == "" {
+		u.Tenant = tenant
+	}
+	w.ws.Member(u.Tenant, u.Subject, roles...)
+	return w.iam.UserToken(u)
+}
+
+func newWorld(t *testing.T) *world {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	iam, _ := fakeiam.NewServer(t)
 	ten, log := &tenants{}, &auditLog{}
+	ws := fakeacs.NewWorkspaces(t)
 	auth := &Auth{
 		Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"}),
 		DPoP:     dpop.NewVerifier(noReplay{}, time.Minute),
 		Tenants:  ten, Audit: log,
 		Apps: appstest.New(appstest.Server("mailos-iam", tenant, "iam.*"), appstest.Server("core-banking", tenant, "bank.*"), spaApp()),
 	}
-	g := Guard{Audit: log}
+	g := Guard{Workspace: ws.Workspace, Tenants: ten, Audit: log}
 	r := gin.New()
 	api := r.Group("/api/v1", RequestID(), auth.Required())
 	ok := func(c *gin.Context) { c.JSON(200, gin.H{"success": true}) }
@@ -74,7 +101,7 @@ func router(t *testing.T) (*fakeiam.IAM, *gin.Engine, *tenants, *auditLog) {
 		c.JSON(200, gin.H{"tenant": p.TenantID, "application_id": p.ApplicationID})
 	})
 	api.POST("/messages/self", g.Require(access.PermMessagesSendSelf), ok)
-	return iam, r, ten, log
+	return &world{iam: iam, r: r, ten: ten, log: log, ws: ws}
 }
 
 func call(r *gin.Engine, method, path, token string) *httptest.ResponseRecorder {
@@ -96,7 +123,8 @@ func code(w *httptest.ResponseRecorder) string {
 }
 
 func TestAuthentication(t *testing.T) {
-	iam, r, ten, log := router(t)
+	wo := newWorld(t)
+	iam, r, ten, log := wo.iam, wo.r, wo.ten, wo.log
 	if w := call(r, "GET", "/api/v1/templates", ""); w.Code != 401 || !strings.Contains(w.Body.String(), MissingTokenMessage) {
 		t.Fatalf("no token: %d %s", w.Code, w.Body)
 	}
@@ -105,11 +133,15 @@ func TestAuthentication(t *testing.T) {
 	if w := call(r, "GET", "/api/v1/templates", forged); w.Code != 401 || w.Header().Get("WWW-Authenticate") == "" {
 		t.Fatalf("forged token: %d", w.Code)
 	}
-	noRole := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"tenant_admin"}})
+	// A roles claim grants nothing: ACS decides.
+	noRole := wo.user(fakeiam.User{Extra: map[string]any{"roles": []string{"mailos_admin", "tenant_admin"}}})
 	if w := call(r, "GET", "/api/v1/templates", noRole); w.Code != 403 || !strings.Contains(w.Body.String(), "no MailOS role") {
 		t.Fatalf("no MailOS role: %d %s", w.Code, w.Body)
 	}
-	viewer := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_viewer"}})
+	if len(ten.ensured) != 0 {
+		t.Fatalf("tenant provisioned before ACS allowed: %v", ten.ensured)
+	}
+	viewer := wo.user(fakeiam.User{}, workspacerole.Viewer)
 	if w := call(r, "GET", "/api/v1/templates", viewer); w.Code != 200 {
 		t.Fatalf("viewer read: %d %s", w.Code, w.Body)
 	}
@@ -132,7 +164,8 @@ func TestAuthentication(t *testing.T) {
 // application decides the tenant, an unknown or foreign client is refused
 // with its reason audited, and a spa user keeps only self-send.
 func TestApplicationCallers(t *testing.T) {
-	iam, r, _, log := router(t)
+	wo := newWorld(t)
+	iam, r, log := wo.iam, wo.r, wo.log
 	other := "0b6c1c3e-6a38-4a8f-9a59-2b9d3b6a8a11"
 
 	w := call(r, "POST", "/api/v1/messages/send", iam.ServiceToken("core-banking", ""))
@@ -145,7 +178,7 @@ func TestApplicationCallers(t *testing.T) {
 		"unknown client": {iam.ServiceToken("intruder", tenant), "unknown_client"},
 		"other tenant":   {iam.ServiceToken("core-banking", other), "tenant_mismatch"},
 		"spa as service": {iam.ServiceToken("portal-web", tenant), "kind_mismatch"},
-		"server user":    {iam.UserToken(fakeiam.User{Tenant: tenant, ClientID: "core-banking", Roles: []string{"mailos_admin"}}), "kind_mismatch"},
+		"server user":    {wo.user(fakeiam.User{ClientID: "core-banking"}, workspacerole.Admin), "kind_mismatch"},
 		"spa no scope":   {iam.UserToken(fakeiam.User{Tenant: tenant, ClientID: "portal-web"}), "scope_missing"},
 	} {
 		w := call(r, "POST", "/api/v1/messages/send", c.token)
@@ -161,8 +194,7 @@ func TestApplicationCallers(t *testing.T) {
 		t.Fatal("an identity refusal names its reason to the caller")
 	}
 
-	spa := iam.UserToken(fakeiam.User{Tenant: tenant, ClientID: "portal-web", Roles: []string{"mailos_admin"},
-		Extra: map[string]any{"scope": "openid mailos.send.self"}})
+	spa := wo.user(fakeiam.User{ClientID: "portal-web", Extra: map[string]any{"scope": "openid mailos.send.self"}}, workspacerole.Admin)
 	if w := call(r, "POST", "/api/v1/messages/self", spa); w.Code != 200 {
 		t.Fatalf("spa self-send: %d %s", w.Code, w.Body)
 	}
@@ -172,7 +204,7 @@ func TestApplicationCallers(t *testing.T) {
 	if w := call(r, "POST", "/api/v1/messages/send", spa); w.Code != 403 {
 		t.Fatalf("a spa user sent to anyone: %d", w.Code)
 	}
-	console := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_operator"}})
+	console := wo.user(fakeiam.User{}, workspacerole.Operator)
 	if w := call(r, "POST", "/api/v1/messages/self", console); w.Code != 403 {
 		t.Fatalf("a console user used self-send: %d", w.Code)
 	}
@@ -184,35 +216,36 @@ func TestApplicationCallers(t *testing.T) {
 // AT-25); one without the permission gets 403 and no challenge (AT-30); a
 // delegated token is 403 (a new sign-in cannot help).
 func TestStepUp(t *testing.T) {
-	iam, r, _, log := router(t)
-	fresh := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_template_publisher"}})
+	wo := newWorld(t)
+	r, log := wo.r, wo.log
+	pub := func(u fakeiam.User) string { return wo.user(u, workspacerole.TemplatePublisher) }
+	fresh := pub(fakeiam.User{})
 	if w := call(r, "POST", "/api/v1/templates/t1/publish", fresh); w.Code != 200 {
 		t.Fatalf("fresh MFA publish: %d %s", w.Code, w.Body)
 	}
-	stale := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_template_publisher"}, AuthAge: 10 * time.Minute})
-	w := call(r, "POST", "/api/v1/templates/t1/publish", stale)
-	if w.Code != 401 || code(w) != "INSUFFICIENT_USER_AUTHENTICATION" {
-		t.Fatalf("stale sign-in: %d %s", w.Code, w.Body)
+	stale := pub(fakeiam.User{AuthAge: 10 * time.Minute})
+	res := call(r, "POST", "/api/v1/templates/t1/publish", stale)
+	if res.Code != 401 || code(res) != "INSUFFICIENT_USER_AUTHENTICATION" {
+		t.Fatalf("stale sign-in: %d %s", res.Code, res.Body)
 	}
-	scheme, ch, ok := stepup.Parse(w.Header().Get("WWW-Authenticate"))
+	scheme, ch, ok := stepup.Parse(res.Header().Get("WWW-Authenticate"))
 	if !ok || scheme != "Bearer" || ch.MaxAge != 5*time.Minute || len(ch.ACRValues) != 0 {
-		t.Fatalf("challenge %q", w.Header().Get("WWW-Authenticate"))
+		t.Fatalf("challenge %q", res.Header().Get("WWW-Authenticate"))
 	}
-	weak := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_template_publisher"}, ACR: access.ACRPassword})
-	w = call(r, "POST", "/api/v1/templates/t1/publish", weak)
-	if _, ch, _ := stepup.Parse(w.Header().Get("WWW-Authenticate")); w.Code != 401 || len(ch.ACRValues) != 1 || ch.ACRValues[0] != access.ACRMFA {
-		t.Fatalf("password-only sign-in: %d %q", w.Code, w.Header().Get("WWW-Authenticate"))
+	weak := pub(fakeiam.User{ACR: access.ACRPassword})
+	res = call(r, "POST", "/api/v1/templates/t1/publish", weak)
+	if _, ch, _ := stepup.Parse(res.Header().Get("WWW-Authenticate")); res.Code != 401 || len(ch.ACRValues) != 1 || ch.ACRValues[0] != access.ACRMFA {
+		t.Fatalf("password-only sign-in: %d %q", res.Code, res.Header().Get("WWW-Authenticate"))
 	}
-	aal3 := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_template_publisher"}, ACR: access.ACRAAL3})
+	aal3 := pub(fakeiam.User{ACR: access.ACRAAL3})
 	if w := call(r, "POST", "/api/v1/templates/t1/publish", aal3); w.Code != 200 {
 		t.Fatalf("aal3 sign-in (AT-70): %d %s", w.Code, w.Body)
 	}
-	phrh := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_template_publisher"}, ACR: "phrh"})
+	phrh := pub(fakeiam.User{ACR: "phrh"})
 	if w := call(r, "POST", "/api/v1/templates/t1/publish", phrh); w.Code != 401 {
 		t.Fatalf("phrh sign-in (AT-41): %d %s", w.Code, w.Body)
 	}
-	delegated := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_template_publisher"},
-		Extra: map[string]any{"act": map[string]any{"sub": "someone"}}})
+	delegated := pub(fakeiam.User{Extra: map[string]any{"act": map[string]any{"sub": "someone"}}})
 	if w := call(r, "POST", "/api/v1/templates/t1/publish", delegated); w.Code != 403 || w.Header().Get("WWW-Authenticate") != "" {
 		t.Fatalf("delegated: %d %q", w.Code, w.Header().Get("WWW-Authenticate"))
 	}
@@ -220,15 +253,16 @@ func TestStepUp(t *testing.T) {
 		t.Fatal("step-up refusal not audited")
 	}
 	// AT-30: no permission, stale and weak: 403, no challenge.
-	viewer := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_viewer"}, ACR: access.ACRPassword, AuthAge: time.Hour})
+	viewer := wo.user(fakeiam.User{ACR: access.ACRPassword, AuthAge: time.Hour}, workspacerole.Viewer)
 	if w := call(r, "POST", "/api/v1/templates/t1/publish", viewer); w.Code != 403 || code(w) != "FORBIDDEN" || w.Header().Get("WWW-Authenticate") != "" {
 		t.Fatalf("no permission: %d %s %q", w.Code, w.Body, w.Header().Get("WWW-Authenticate"))
 	}
 }
 
 func TestBoundTokenNeedsProof(t *testing.T) {
-	iam, r, _, _ := router(t)
-	bound := iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_viewer"}, JKT: "some-thumbprint"})
+	wo := newWorld(t)
+	r := wo.r
+	bound := wo.user(fakeiam.User{JKT: "some-thumbprint"}, workspacerole.Viewer)
 	w := call(r, "GET", "/api/v1/templates", bound)
 	if w.Code != http.StatusUnauthorized || !strings.HasPrefix(w.Header().Get("WWW-Authenticate"), "DPoP") {
 		t.Fatalf("bound token without proof: %d %q", w.Code, w.Header().Get("WWW-Authenticate"))

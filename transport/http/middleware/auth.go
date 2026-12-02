@@ -62,9 +62,10 @@ type Auth struct {
 // MissingTokenMessage is the 401 message for a request without a token.
 const MissingTokenMessage = "missing or invalid authorization header"
 
-// NoRoleMessage tells a signed-in person why they have no access (contract
-// §5: no role means no access, with a clear message).
-const NoRoleMessage = "Your account has no MailOS role. Ask your MailOS administrator to assign one in IAM."
+// NoRoleMessage tells a signed-in member of an enabled workspace why they
+// have no access (contract §5: no role means no access, with a clear
+// message). It names no permission (DEC-21).
+const NoRoleMessage = "Your account has no MailOS role in this workspace. Ask a workspace administrator to assign one."
 
 // CallerRefusedMessage is the 403 message for a client that is no active
 // application of the tenant; the reason is audited, not returned.
@@ -72,8 +73,10 @@ const CallerRefusedMessage = "this client is not an active MailOS application fo
 
 // Required verifies the token (and its DPoP proof when bound), resolves
 // the application of a service or browser client (the application decides
-// the tenant), refuses a person without a MailOS role, provisions the
-// tenant, and puts the principal in the request context.
+// the tenant, and provisions it), and puts the principal in the request
+// context. A console user's access is ACS's, decided by the route's Guard
+// (which provisions their tenant once ACS finds MailOS enabled there): the
+// token's roles claim means nothing.
 func (a *Auth) Required() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		scheme, raw := bearer(c.GetHeader("Authorization"))
@@ -110,16 +113,13 @@ func (a *Auth) Required() gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		if resolved.ApplicationID == "" && len(resolved.Roles) == 0 {
-			a.deny(c, "no_role", "")
-			response.FromError(c, apperrors.Forbidden(NoRoleMessage))
-			return
-		}
 		ctx = access.WithPrincipal(ctx, resolved)
 		c.Request = c.Request.WithContext(ctx)
-		if err := a.Tenants.Ensure(ctx, resolved.TenantID); err != nil {
-			response.FromError(c, err)
-			return
+		if !decidedByACS(resolved) {
+			if err := a.Tenants.Ensure(ctx, resolved.TenantID); err != nil {
+				response.FromError(c, err)
+				return
+			}
 		}
 		c.Next()
 	}
