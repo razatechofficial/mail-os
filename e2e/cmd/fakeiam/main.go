@@ -14,7 +14,7 @@
 //
 //	GET  /.well-known/openid-configuration   discovery (issuer, jwks_uri)
 //	GET  /.well-known/jwks.json              the published signing keys
-//	POST /test/tokens/user                   {"sub","tid","org_id","roles","acr","auth_age_seconds","aud","client_id","jkt","extra"} -> {"access_token","sub"}
+//	POST /test/tokens/user                   {"sub","tid","org_id","roles","tenant_role","acr","auth_age_seconds","aud","client_id","jkt","extra"} -> {"access_token","sub"}
 //	POST /test/tokens/service                {"client_id","tid"} -> {"access_token"}
 //	POST /test/signatures                    {"client_id","topic","value"(base64)} -> {"signature"}
 //	POST /test/tokens/platform               {"sub","acr","auth_age_seconds","client_id","email","jkt","extra"} -> {"access_token","sub"}
@@ -28,6 +28,12 @@
 // ids are kept per sub and role, so an end names the activation it ends)
 // and delivers it to MailOS's POST /api/platform/v1/role-attestations,
 // answering MailOS's status.
+//
+// Tokens carry no roles (IAM ADR 0001 2b, T1). With -acs-control (and
+// -console-application-id), a user token or OIDC persona with a tid makes
+// the person a member (tenant_role, default member) of that workspace in
+// the fake ACS, with MailOS bound and enabled there, and, when roles is
+// not null, sets their MailOS roles there (acs.go).
 //
 // With -acs-client-id, POST /oauth/token also issues that client a token
 // for ACS (grant_type client_credentials, resource api://acs; no client
@@ -78,7 +84,13 @@ func main() {
 	platformLogout := flag.String("platform-oidc-post-logout-uris", "", "comma-separated post-logout redirect URIs of the platform console client")
 	acsClient := flag.String("acs-client-id", "", "issue this client tokens for api://acs (client credentials)")
 	mailosURL := flag.String("mailos-url", "", "MailOS origin /test/platform/roles delivers attestations to")
+	acsControl := flag.String("acs-control", "", "the fake ACS's control endpoint (http://host:port): users' workspaces, memberships and roles")
+	consoleApp := flag.String("console-application-id", "", "the MailOS Console application enablement is keyed on (with -acs-control)")
 	flag.Parse()
+	if *acsControl != "" && *consoleApp == "" {
+		log.Fatal("fakeiam: -acs-control needs -console-application-id")
+	}
+	bridge := newACSBridge(*acsControl, *consoleApp)
 
 	host, _, err := net.SplitHostPort(*addr)
 	if err != nil {
@@ -121,7 +133,7 @@ func main() {
 		if len(token) < minMintTokenLen {
 			log.Fatalf("fakeiam: the mint token must be at least %d characters", minMintTokenLen)
 		}
-		m := &minter{iam: f, token: []byte(token)}
+		m := &minter{iam: f, token: []byte(token), acs: bridge}
 		mux.HandleFunc("POST /test/tokens/user", m.guard(m.user))
 		mux.HandleFunc("POST /test/tokens/service", m.guard(m.service))
 		mux.HandleFunc("POST /test/signatures", m.guard(m.signature))
@@ -133,6 +145,7 @@ func main() {
 		}
 		if *oidcClient != "" || *platformClient != "" {
 			oidc = newProvider(f)
+			oidc.acs = bridge
 			if *oidcClient != "" {
 				oidc.add(&client{id: *oidcClient, secret: readSecret(*oidcSecretFile, "-oidc-client-secret-file"),
 					redirects: splitList(*oidcRedirects), logoutURIs: splitList(*oidcLogout)})
@@ -165,6 +178,7 @@ func main() {
 type minter struct {
 	iam   *fakeiam.IAM
 	token []byte
+	acs   *acsBridge
 }
 
 // guard requires the mint token and a JSON body of at most 1 MiB.
@@ -181,10 +195,13 @@ func (m *minter) guard(next func(http.ResponseWriter, *http.Request)) http.Handl
 }
 
 type userRequest struct {
-	Subject        string         `json:"sub"`
-	Tenant         string         `json:"tid"`
-	Org            string         `json:"org_id"`
+	Subject string `json:"sub"`
+	Tenant  string `json:"tid"`
+	Org     string `json:"org_id"`
+	// Roles are the MailOS roles the person holds in ACS from now on (null:
+	// unchanged); TenantRole their IAM role in the workspace.
 	Roles          []string       `json:"roles"`
+	TenantRole     string         `json:"tenant_role"`
 	ACR            string         `json:"acr"`
 	AuthAgeSeconds int64          `json:"auth_age_seconds"`
 	Audience       any            `json:"aud"`
@@ -201,8 +218,12 @@ func (m *minter) user(w http.ResponseWriter, r *http.Request) {
 	if req.Subject == "" {
 		req.Subject = uuid.NewString()
 	}
+	if err := m.acs.person(req.Tenant, req.Subject, req.TenantRole, req.Roles); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
 	tok := m.iam.UserToken(fakeiam.User{
-		Subject: req.Subject, Tenant: req.Tenant, Org: req.Org, Roles: req.Roles, ACR: req.ACR,
+		Subject: req.Subject, Tenant: req.Tenant, Org: req.Org, ACR: req.ACR,
 		AuthAge: time.Duration(req.AuthAgeSeconds) * time.Second, Audience: req.Audience,
 		ClientID: req.ClientID, JKT: req.JKT, Extra: req.Extra,
 	})

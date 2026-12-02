@@ -18,7 +18,12 @@
 //	{"op":"team","tenant":"<tid>","team":"<uuid>"}
 //	{"op":"team_member","team":"<uuid>","user":"<uuid>"}
 //	{"op":"enable","tenant":"<tid>","product":"<console application>"}
+//	{"op":"roles","tenant":"<tid>","user":"<uuid>","roles":["mailos_admin",...]}
+//	{"op":"down","tenant":"<tid>"} and {"op":"up","tenant":"<tid>"}
 //
+// ("roles" sets the person's MailOS roles exactly, a test fixture: in
+// production MailOS's role-assignment API writes them; "down" makes every
+// call in that tenant's scope answer UNAVAILABLE until "up")
 // and unbind, unmember, team_unmember, disable likewise.
 //
 //	fakeacs -addr 127.0.0.1:18184 -iam-issuer http://127.0.0.1:18190 [-control-addr 127.0.0.1:18185]
@@ -42,6 +47,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/razatechofficial/mail-os/domain/workspacerole"
 	"github.com/razatechofficial/mail-os/infrastructure/jwt"
 	"github.com/razatechofficial/mail-os/internal/testutil/fakeacs"
 )
@@ -116,12 +122,13 @@ func loopback(addr string) bool {
 
 // coreOp is one core fact the IAM would write in ACS.
 type coreOp struct {
-	Op      string `json:"op"`
-	Tenant  string `json:"tenant"`
-	User    string `json:"user"`
-	Role    string `json:"role"`
-	Team    string `json:"team"`
-	Product string `json:"product"`
+	Op      string   `json:"op"`
+	Tenant  string   `json:"tenant"`
+	User    string   `json:"user"`
+	Role    string   `json:"role"`
+	Team    string   `json:"team"`
+	Product string   `json:"product"`
+	Roles   []string `json:"roles"`
 }
 
 func controlHandler(a *fakeacs.ACS) http.Handler {
@@ -180,6 +187,23 @@ func controlHandler(a *fakeacs.ACS) http.Handler {
 		case "enable":
 			if need(op.Tenant, op.Product) {
 				a.Enable(op.Tenant, op.Product)
+			}
+		case "roles":
+			if !need(op.Tenant, op.User) {
+				return
+			}
+			var roles []workspacerole.Role
+			for _, r := range op.Roles {
+				if role, ok := workspacerole.FromIAMRole(r); ok {
+					roles = append(roles, role)
+				} else if role, ok := workspacerole.Parse(r); ok {
+					roles = append(roles, role)
+				}
+			}
+			a.SetRoles(op.Tenant, op.User, roles...)
+		case "down", "up":
+			if need(op.Tenant) {
+				a.SetUnavailableIn(op.Tenant, op.Op == "down")
 			}
 		case "disable":
 			if need(op.Tenant, op.Product) {
