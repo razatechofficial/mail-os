@@ -22,3 +22,29 @@ spec:
   issuerRef:
     kind: ClusterIssuer
     name: internal-ca
+---
+# MailOS's client certificate at ACS's app gateway and at the IAM's token
+# endpoint (client credentials for api://acs, tls_client_auth): register
+# the ACS client at the IAM with this subject DN or URI SAN. The server
+# mounts it at /etc/mailos/acs (ACS_CERT_FILE, ACS_KEY_FILE).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: mailos-acs-client
+spec:
+  secretName: mailos-acs-client
+  duration: 2160h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  commonName: mailos-runtime
+  uris:
+    - spiffe://cluster.local/ns/mailos/sa/mailos-server
+  usages:
+    - client auth
+    - digital signature
+  issuerRef:
+    kind: ClusterIssuer
+    name: internal-ca
