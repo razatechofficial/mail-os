@@ -24,9 +24,15 @@ import (
 	"github.com/razatechofficial/mail-os/internal/testutil/fakeiam"
 )
 
-// consoleSignIn is the platform sign-in rule with the fake IAM's platform
-// console as the only client.
-var consoleSignIn = access.PlatformSignIn{ClientIDs: []string{fakeiam.PlatformConsoleClient}}
+// consoleSignIn is the platform sign-in rule with the fake IAM's console
+// as the only client.
+var consoleSignIn = access.PlatformSignIn{ClientIDs: []string{fakeiam.ConsoleClient}}
+
+// consoleVerifier verifies the fake IAM's console tokens.
+func consoleVerifier(iam *fakeiam.IAM) *jwt.Verifier {
+	return jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudience: fakeiam.ConsoleAudience,
+		ConsoleClientID: fakeiam.ConsoleClient})
+}
 
 // planes mounts both planes as the router does: /api/v1 behind Auth,
 // /api/platform/v1 behind PlatformAuth, one route each that echoes the
@@ -35,7 +41,7 @@ func planes(t *testing.T) (*fakeiam.IAM, *gin.Engine, *tenants) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	iam, _ := fakeiam.NewServer(t)
-	v := jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudiences: []string{"mailos-console"}})
+	v := consoleVerifier(iam)
 	ten := &tenants{}
 	proofs := dpop.NewVerifier(noReplay{}, time.Minute)
 	auth := &Auth{Verifier: v, DPoP: proofs, Tenants: ten, Apps: appstest.New(appstest.Server("mailos-iam", tenant, "iam.*"))}
@@ -50,42 +56,54 @@ func planes(t *testing.T) (*fakeiam.IAM, *gin.Engine, *tenants) {
 	return iam, r, ten
 }
 
-// Mutual rejection (ADR 0001 §3.3): a platform token is refused on
-// /api/v1; every tenant-plane token is refused on /api/platform/v1.
-func TestPlanesRejectEachOther(t *testing.T) {
+// IAM ADR 0001 D8 and D12 step 2: the console's one token is accepted on
+// the API of its context and answered 404 on the other (AT-06, AT-10);
+// every other token is 401 on the platform API.
+func TestContextsRejectEachOther(t *testing.T) {
 	iam, r, ten := planes(t)
 	platform := iam.PlatformToken(fakeiam.PlatformUser{})
-	tenantTokens := map[string]string{
-		"tenant admin":    iam.UserToken(fakeiam.User{Tenant: tenant}),
-		"console aud":     iam.UserToken(fakeiam.User{Tenant: tenant, Audience: "mailos-console"}),
-		"service":         iam.ServiceToken("mailos-iam", tenant),
-		"lockbox-like":    iam.UserToken(fakeiam.User{Tenant: tenant, Extra: map[string]any{"act": map[string]any{"sub": "op"}}}),
-		"platform+tid":    iam.PlatformToken(fakeiam.PlatformUser{Extra: map[string]any{"tid": tenant}}),
-		"platform+org":    iam.PlatformToken(fakeiam.PlatformUser{Extra: map[string]any{"org_id": tenant}}),
-		"platform+act":    iam.PlatformToken(fakeiam.PlatformUser{Extra: map[string]any{"act": map[string]any{"sub": "op"}}}),
-		"platform+mailos": iam.PlatformToken(fakeiam.PlatformUser{Extra: map[string]any{"aud": []string{"mailos-platform", "mailos"}}}),
+	wrongContext := map[string]string{
+		"tenant admin":   iam.UserToken(fakeiam.User{Tenant: tenant}),
+		"lockbox-like":   iam.UserToken(fakeiam.User{Tenant: tenant, Extra: map[string]any{"act": map[string]any{"sub": "op"}}}),
+		"platform + tid": iam.PlatformToken(fakeiam.PlatformUser{Extra: map[string]any{"tid": tenant}}),
+	}
+	invalid := map[string]string{
+		"service":           iam.ServiceToken("mailos-iam", tenant),
+		"platform + org":    iam.PlatformToken(fakeiam.PlatformUser{Extra: map[string]any{"org_id": tenant}}),
+		"platform + act":    iam.PlatformToken(fakeiam.PlatformUser{Extra: map[string]any{"act": map[string]any{"sub": "op"}}}),
+		"platform + mailos": iam.PlatformToken(fakeiam.PlatformUser{Extra: map[string]any{"aud": []string{fakeiam.ConsoleAudience, "mailos"}}}),
+		"old platform":      iam.PlatformToken(fakeiam.PlatformUser{ClientID: fakeiam.OldPlatformClient, Extra: map[string]any{"aud": fakeiam.OldPlatformAudience}}),
 	}
 
 	if w := call(r, "GET", "/api/platform/v1/me", platform); w.Code != 200 || !strings.Contains(w.Body.String(), `"kind":"platform"`) ||
 		!strings.Contains(w.Body.String(), `"tenant":""`) {
-		t.Fatalf("platform token on the platform plane: %d %s", w.Code, w.Body)
+		t.Fatalf("platform context on the platform API: %d %s", w.Code, w.Body)
 	}
-	if w := call(r, "GET", "/api/v1/templates", platform); w.Code != 401 {
-		t.Fatalf("platform token on the tenant plane: %d %s", w.Code, w.Body)
+	if w := call(r, "GET", "/api/v1/templates", platform); w.Code != http.StatusNotFound || code(w) != "NOT_FOUND" {
+		t.Fatalf("platform context on the tenant API: %d %s", w.Code, w.Body)
 	}
-	for name, tok := range tenantTokens {
-		if w := call(r, "GET", "/api/platform/v1/me", tok); w.Code != 401 {
-			t.Errorf("%s on the platform plane: %d %s", name, w.Code, w.Body)
+	for name, tok := range wrongContext {
+		if w := call(r, "GET", "/api/platform/v1/me", tok); w.Code != http.StatusNotFound || code(w) != "NOT_FOUND" {
+			t.Errorf("%s on the platform API: %d %s", name, w.Code, w.Body)
 		}
 	}
-	for _, name := range []string{"tenant admin", "console aud", "lockbox-like"} {
-		if w := call(r, "GET", "/api/v1/templates", tenantTokens[name]); w.Code != 200 {
-			t.Errorf("%s on the tenant plane: %d %s", name, w.Code, w.Body)
+	for name, tok := range invalid {
+		if w := call(r, "GET", "/api/platform/v1/me", tok); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s on the platform API: %d %s", name, w.Code, w.Body)
 		}
+	}
+	for _, name := range []string{"tenant admin", "lockbox-like"} {
+		if w := call(r, "GET", "/api/v1/templates", wrongContext[name]); w.Code != 200 {
+			t.Errorf("%s on the tenant API: %d %s", name, w.Code, w.Body)
+		}
+	}
+	// A tenant-context token without a role passes authentication only.
+	if w := call(r, "GET", "/api/v1/templates", wrongContext["platform + tid"]); w.Code == 401 || w.Code == 404 {
+		t.Errorf("a tenant-context token on the tenant API: %d %s", w.Code, w.Body)
 	}
 	for _, id := range ten.ensured {
 		if id == "" {
-			t.Fatal("the platform plane provisioned a tenant")
+			t.Fatal("a platform-context token provisioned a tenant")
 		}
 	}
 	if w := call(r, "GET", "/api/platform/v1/me", ""); w.Code != 401 || !strings.Contains(w.Body.String(), MissingTokenMessage) {
@@ -151,7 +169,7 @@ func TestPlatformSignInRule(t *testing.T) {
 	if w := call(r, "GET", "/api/platform/v1/me", iam.PlatformToken(fakeiam.PlatformUser{AuthAge: 7 * time.Hour})); w.Code != 200 {
 		t.Fatalf("a 7-hour-old passkey sign-in: %d %s", w.Code, w.Body)
 	}
-	other := iam.PlatformToken(fakeiam.PlatformUser{ClientID: "another-platform-app"})
+	other := iam.PlatformToken(fakeiam.PlatformUser{ClientID: "another-app"})
 	w := call(r, "GET", "/api/platform/v1/me", other)
 	if w.Code != 401 || code(w) != "UNAUTHORIZED" || !strings.Contains(w.Header().Get("WWW-Authenticate"), `error="invalid_token"`) {
 		t.Fatalf("another platform application's token: %d %s %q", w.Code, w.Body, w.Header().Get("WWW-Authenticate"))
@@ -178,8 +196,8 @@ func TestPlatformSignInRule(t *testing.T) {
 	}
 
 	// A configured shorter window, and a fixed clock.
-	v := jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"})
-	short := &PlatformAuth{Verifier: v, SignIn: access.PlatformSignIn{ClientIDs: []string{fakeiam.PlatformConsoleClient}, MaxAge: time.Hour},
+	v := consoleVerifier(iam)
+	short := &PlatformAuth{Verifier: v, SignIn: access.PlatformSignIn{ClientIDs: []string{fakeiam.ConsoleClient}, MaxAge: time.Hour},
 		Now: func() time.Time { return time.Now().Add(30 * time.Minute) }}
 	r2 := gin.New()
 	r2.Group("/api/platform/v1", short.Required()).GET("/me", func(c *gin.Context) { c.Status(200) })
@@ -191,8 +209,8 @@ func TestPlatformSignInRule(t *testing.T) {
 		t.Fatalf("70 minutes into a 1-hour window: %d %q", w.Code, w.Header().Get("WWW-Authenticate"))
 	}
 
-	// No configured client: the platform plane fails closed.
-	closed := &PlatformAuth{Verifier: v}
+	// No configured client: the platform API fails closed.
+	closed := &PlatformAuth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudience: fakeiam.ConsoleAudience})}
 	r3 := gin.New()
 	r3.Group("/api/platform/v1", closed.Required()).GET("/me", func(c *gin.Context) { c.Status(200) })
 	if w := call(r3, "GET", "/api/platform/v1/me", iam.PlatformToken(fakeiam.PlatformUser{})); w.Code != 401 {

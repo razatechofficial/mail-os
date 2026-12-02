@@ -22,11 +22,12 @@ type PlatformTokenVerifier interface {
 	PlatformPrincipal(ctx context.Context, raw string) (access.Principal, error)
 }
 
-// PlatformAuth authenticates /api/platform/v1 requests (ADR 0001 §3.3):
-// only a platform token (aud exactly mailos-platform, no tenant, no act)
-// passes, so every tenant, service and lockbox token is refused here, as
-// a platform token is refused by Auth on /api/v1. There is no tenant to
-// provision and no application registry; the route's guard asks ACS.
+// PlatformAuth authenticates /api/platform/v1 requests (IAM ADR 0001 D8,
+// D12 steps 1 and 2): only a console token in platform context (no tenant,
+// no act) passes. The same console token in tenant context is 404, as a
+// platform-context token is on /api/v1; every service, application and
+// lockbox token is 401. There is no tenant to provision and no
+// application registry; the route's guard asks ACS.
 //
 // The token must also meet the platform sign-in rule (contract C2): issued
 // to the platform console (azp), a phishing-resistant sign-in (acr), no
@@ -63,6 +64,13 @@ func (a *PlatformAuth) Required() gin.HandlerFunc {
 		if err != nil {
 			if errors.Is(err, jwt.ErrUnavailable) {
 				response.FromError(c, apperrors.Unavailable("the identity provider is unavailable; try again shortly"))
+				return
+			}
+			if errors.Is(err, jwt.ErrWrongContext) {
+				// IAM ADR 0001 D12 step 2: a workspace's token has no
+				// platform path (AT-06).
+				logger.SecurityWarn("console token of a tenant context on the platform API", logger.String("route", c.FullPath()))
+				NotFound(c)
 				return
 			}
 			logger.SecurityWarn("platform token refused", logger.Err(err), logger.String("route", c.FullPath()))
