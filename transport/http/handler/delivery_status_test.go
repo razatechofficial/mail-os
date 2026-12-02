@@ -13,7 +13,9 @@ import (
 	"github.com/razatechofficial/mail-os/application/applications/appstest"
 	"github.com/razatechofficial/mail-os/application/inbound"
 	domainmsg "github.com/razatechofficial/mail-os/domain/message"
+	"github.com/razatechofficial/mail-os/domain/workspacerole"
 	"github.com/razatechofficial/mail-os/infrastructure/jwt"
+	"github.com/razatechofficial/mail-os/internal/testutil/fakeacs"
 	"github.com/razatechofficial/mail-os/internal/testutil/fakeiam"
 	apperrors "github.com/razatechofficial/mail-os/pkg/errors"
 	"github.com/razatechofficial/mail-os/transport/http/middleware"
@@ -57,7 +59,7 @@ func TestDeliveryStatusRoutes(t *testing.T) {
 	status := inbound.NewStatusService(apps, statusDeliveries{appID: app.ID, at: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}, store)
 	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"}), Tenants: evTenants{},
 		Apps: apps, Audit: log}
-	g := middleware.Guard{Audit: log}
+	g := middleware.Guard{Workspace: fakeacs.Holding(workspacerole.Admin), Audit: log}
 	r := gin.New()
 	NewEventHandler(svc).WithStatus(status).Mount(r.Group("/api/v1", auth.Required()), g)
 
@@ -109,7 +111,7 @@ func TestDeliveryStatusRoutes(t *testing.T) {
 	if w := get("/api/v1/events/deliveries/msg-unknown", token); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown: %d", w.Code)
 	}
-	user := iam.UserToken(fakeiam.User{Tenant: evTenant, Roles: []string{"mailos_admin"}})
+	user := iam.UserToken(fakeiam.User{Tenant: evTenant})
 	if w := get("/api/v1/events/deliveries/msg-"+eventID, user); w.Code != http.StatusForbidden {
 		t.Fatalf("user: %d %s", w.Code, w.Body)
 	}

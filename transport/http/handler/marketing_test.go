@@ -5,17 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	"github.com/razatechofficial/mail-os/application/campaign"
 	"github.com/razatechofficial/mail-os/application/contact"
-	"github.com/razatechofficial/mail-os/domain/access"
 	domaincampaign "github.com/razatechofficial/mail-os/domain/campaign"
 	domaincontact "github.com/razatechofficial/mail-os/domain/contact"
+	"github.com/razatechofficial/mail-os/domain/workspacerole"
 	"github.com/razatechofficial/mail-os/infrastructure/jwt"
+	"github.com/razatechofficial/mail-os/internal/testutil/fakeacs"
 	"github.com/razatechofficial/mail-os/internal/testutil/fakeiam"
 	"github.com/razatechofficial/mail-os/transport/http/middleware"
 )
@@ -177,7 +180,9 @@ func marketingRouter(t *testing.T, sender campaign.CampaignSender) (*fakeiam.IAM
 	cm := mktCampaigns{m}
 	ps := campaign.NewService(campaign.Deps{Campaigns: cm, Targets: cm, Queue: cm, Sender: sender, Tx: mktTx{}, Audit: mktAudit{}}, campaign.Config{})
 	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"}), Tenants: mktTenants{}}
-	g := middleware.Guard{}
+	people := &fakeacs.People{}
+	mktPeople.Store(iam, people)
+	g := middleware.Guard{Workspace: people}
 	r := gin.New()
 	api := r.Group("/api/v1", middleware.RequestID(), auth.Required())
 	for _, h := range []interface {
@@ -213,17 +218,24 @@ func mktDo(r *gin.Engine, method, path, tok string, body any) mktReply {
 	return out
 }
 
-func mktToken(iam *fakeiam.IAM, tenant string, role access.Role) string {
-	return iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{string(role)}})
+// mktPeople is each router's tenant plane, by its IAM.
+var mktPeople sync.Map
+
+// mktToken mints a token for a new member of tenant holding role in ACS.
+func mktToken(iam *fakeiam.IAM, tenant string, role workspacerole.Role) string {
+	sub := uuid.NewString()
+	people, _ := mktPeople.Load(iam)
+	people.(*fakeacs.People).Set(tenant, sub, role)
+	return iam.UserToken(fakeiam.User{Tenant: tenant, Subject: sub})
 }
 
 // Every role reads; only mailos_admin and mailos_operator change contacts
 // and campaigns. Another tenant's rows are 404.
 func TestMarketingRoles(t *testing.T) {
 	iam, r := marketingRouter(t, mktSender{})
-	viewer, operator := mktToken(iam, mktTenantA, access.RoleViewer), mktToken(iam, mktTenantA, access.RoleOperator)
-	admin, editor := mktToken(iam, mktTenantA, access.RoleAdmin), mktToken(iam, mktTenantA, access.RoleTemplateEditor)
-	foreign := mktToken(iam, mktTenantB, access.RoleAdmin)
+	viewer, operator := mktToken(iam, mktTenantA, workspacerole.Viewer), mktToken(iam, mktTenantA, workspacerole.Operator)
+	admin, editor := mktToken(iam, mktTenantA, workspacerole.Admin), mktToken(iam, mktTenantA, workspacerole.TemplateEditor)
+	foreign := mktToken(iam, mktTenantB, workspacerole.Admin)
 
 	for _, tok := range []string{viewer, editor, operator} {
 		for _, p := range []string{"/api/v1/contacts", "/api/v1/contact-lists", "/api/v1/campaigns"} {
@@ -310,7 +322,7 @@ func TestMarketingRoles(t *testing.T) {
 // Without a sender a launch is 503 SERVICE_UNAVAILABLE.
 func TestLaunchUnavailableWithoutSender(t *testing.T) {
 	iam, r := marketingRouter(t, nil)
-	operator := mktToken(iam, mktTenantA, access.RoleOperator)
+	operator := mktToken(iam, mktTenantA, workspacerole.Operator)
 	list := mktDo(r, "POST", "/api/v1/contact-lists", operator, map[string]any{"name": "VIP"})
 	cmp := mktDo(r, "POST", "/api/v1/campaigns", operator, map[string]any{"name": "Autumn", "subject": "News", "from_name": "Averox",
 		"from_email": "news@example.com", "template_id": "tpl-1", "contact_list_id": list.Data["id"]})
