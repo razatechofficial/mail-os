@@ -13,7 +13,8 @@ package main
 // Two kinds of client, as the IAM has (contract C1, C2):
 //
 //   - the tenant console's (-oidc-client-id): personas with a tid; access
-//     tokens for aud "mailos" with tid, org_id and roles;
+//     tokens for aud "mailos" with tid and org_id (no roles: the persona's
+//     roles are put in the fake ACS with -acs-control);
 //   - the platform console's (-platform-oidc-client-id, kind platform_web):
 //     only personas registered with "platform": true (no tid) sign in, a
 //     workspace member gets error=access_denied; the authorization request
@@ -29,7 +30,7 @@ package main
 //	GET  /oauth/logout                          302 to post_logout_redirect_uri
 //	POST /api/v1/auth/step-up                   {"mfa_code":"000000"} -> {"access_token","expires_in"}
 //	GET  /api/v1/oauth/clients/{id}/switchable-workspaces
-//	POST /test/oidc/users                       {"login_hint","sub","tid","org_id","roles","acr","email","name","auth_age_seconds","platform"}
+//	POST /test/oidc/users                       {"login_hint","sub","tid","org_id","roles","tenant_role","acr","email","name","auth_age_seconds","platform"}
 
 import (
 	"crypto/sha256"
@@ -58,11 +59,14 @@ const (
 )
 
 type persona struct {
-	LoginHint      string   `json:"login_hint"`
-	Subject        string   `json:"sub"`
-	Tenant         string   `json:"tid"`
-	Org            string   `json:"org_id"`
+	LoginHint string `json:"login_hint"`
+	Subject   string `json:"sub"`
+	Tenant    string `json:"tid"`
+	Org       string `json:"org_id"`
+	// Roles are the persona's MailOS roles in ACS (not in any token);
+	// TenantRole its IAM role in the workspace (owner, admin or member).
 	Roles          []string `json:"roles"`
+	TenantRole     string   `json:"tenant_role"`
 	ACR            string   `json:"acr"`
 	Email          string   `json:"email"`
 	Name           string   `json:"name"`
@@ -100,6 +104,8 @@ type grant struct {
 type provider struct {
 	iam     *fakeiam.IAM
 	clients map[string]*client
+	// acs, when set, puts each workspace persona in the fake ACS.
+	acs *acsBridge
 
 	mu       sync.Mutex
 	personas map[string]persona
@@ -157,6 +163,12 @@ func (o *provider) register(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.Subject == "" {
 		p.Subject = uuid.NewString()
+	}
+	if !p.Platform {
+		if err := o.acs.person(p.Tenant, p.Subject, p.TenantRole, p.Roles); err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
 	}
 	o.mu.Lock()
 	o.personas[p.LoginHint] = p
@@ -317,7 +329,7 @@ func (o *provider) accessToken(cl *client, p persona, authTime time.Time, sid st
 		return o.iam.PlatformToken(fakeiam.PlatformUser{Subject: p.Subject, ACR: p.ACR, AuthAge: max(time.Since(authTime), time.Second),
 			ClientID: cl.id, Email: p.Email, Extra: map[string]any{"sid": sid}})
 	}
-	return o.iam.UserToken(fakeiam.User{Subject: p.Subject, Tenant: p.Tenant, Org: p.Org, Roles: p.Roles, ACR: p.ACR,
+	return o.iam.UserToken(fakeiam.User{Subject: p.Subject, Tenant: p.Tenant, Org: p.Org, ACR: p.ACR,
 		AuthAge: max(time.Since(authTime), time.Second), Extra: map[string]any{"sid": sid, "email": p.Email}})
 }
 
@@ -333,7 +345,7 @@ func (o *provider) idToken(g grant) string {
 		"email": g.p.Email, "email_verified": true, "name": g.p.Name,
 	}
 	if !g.p.Platform {
-		claims["roles"], claims["tid"] = g.p.Roles, g.p.Tenant
+		claims["tid"] = g.p.Tenant
 	}
 	if g.p.Org != "" {
 		claims["org_id"] = g.p.Org

@@ -29,6 +29,7 @@ GRPC_PORT="${MAILOS_E2E_GRPC_PORT:-18181}"
 IAM_PORT="${MAILOS_E2E_IAM_PORT:-18190}"
 METRICS_PORT="${MAILOS_E2E_METRICS_PORT:-18182}"
 ACS_PORT="${MAILOS_E2E_ACS_PORT:-18184}"
+ACS_CONTROL_PORT="${MAILOS_E2E_ACS_CONTROL_PORT:-18185}"
 WORKER_METRICS_PORT="${MAILOS_E2E_WORKER_METRICS_PORT:-18183}"
 # The one MailOS console (workspace and platform sign-in) its Playwright
 # suite runs; both OIDC clients redirect to it, on their own callback paths.
@@ -46,6 +47,10 @@ OIDC_CLIENT="mailos-console"
 PLATFORM_OIDC_CLIENT="mailos-platform-console"
 # MailOS's client at ACS (client-credentials tokens for api://acs).
 ACS_CLIENT="mailos-acs"
+# The MailOS Console application the IAM keys MailOS's enablement on
+# (product_enablement:<tenant>_<it>): the tenant plane is decided in the
+# fake ACS, where the fake IAM binds, enables and adds each token's person.
+CONSOLE_APPLICATION="c0a5f1e2-7d3b-4e8a-8c19-5b6a7d8e9f01"
 # How long to wait for each process to answer (a fresh binary can start slowly).
 READY_SECONDS="${MAILOS_E2E_READY_SECONDS:-60}"
 
@@ -110,6 +115,7 @@ ACS_ENDPOINT=127.0.0.1:$ACS_PORT
 ACS_CLIENT_ID=$ACS_CLIENT
 ACS_TOKEN_URL=$IAM_URL/oauth/token
 ACS_INSECURE=true
+MAILOS_CONSOLE_APPLICATION_ID=$CONSOLE_APPLICATION
 PLATFORM_CLIENT_IDS=$PLATFORM_OIDC_CLIENT
 KEY_MANAGER_MASTER_KEY=$(cat "$k/master.key")
 CORS_ORIGINS=$CONSOLE_ORIGIN
@@ -175,11 +181,12 @@ up() {
     -oidc-redirect-uris "$CONSOLE_ORIGIN/api/auth/callback" -oidc-post-logout-uris "$CONSOLE_ORIGIN/" \
     -platform-oidc-client-id "$PLATFORM_OIDC_CLIENT" -platform-oidc-client-secret-file "$WORK/keys/platform-oidc-client.secret" \
     -platform-oidc-redirect-uris "$CONSOLE_ORIGIN/api/auth/platform/callback" -platform-oidc-post-logout-uris "$CONSOLE_ORIGIN/" \
-    -acs-client-id "$ACS_CLIENT" -mailos-url "$BASE_URL"
+    -acs-client-id "$ACS_CLIENT" -mailos-url "$BASE_URL" \
+    -acs-control "http://127.0.0.1:$ACS_CONTROL_PORT" -console-application-id "$CONSOLE_APPLICATION"
   wait_http "fake IAM" "$IAM_URL/.well-known/openid-configuration" "$WORK/fakeiam.pid" "$WORK/fakeiam.log"
 
   echo "e2e: starting the fake ACS on 127.0.0.1:$ACS_PORT"
-  start fakeacs "$WORK/bin/fakeacs" -addr "127.0.0.1:$ACS_PORT" -iam-issuer "$IAM_URL"
+  start fakeacs "$WORK/bin/fakeacs" -addr "127.0.0.1:$ACS_PORT" -iam-issuer "$IAM_URL" -control-addr "127.0.0.1:$ACS_CONTROL_PORT"
   wait_tcp "fake ACS" "$ACS_PORT" "$WORK/fakeacs.pid" "$WORK/fakeacs.log"
 
   load_env
@@ -210,6 +217,8 @@ print_env() {
   echo "MAILOS_E2E_PLATFORM_OIDC_CLIENT_ID=$PLATFORM_OIDC_CLIENT"
   echo "MAILOS_E2E_PLATFORM_OIDC_CLIENT_SECRET=$(cat "$WORK/keys/platform-oidc-client.secret")"
   echo "MAILOS_E2E_ACS_ADDR=127.0.0.1:$ACS_PORT"
+  echo "MAILOS_E2E_ACS_CONTROL=http://127.0.0.1:$ACS_CONTROL_PORT"
+  echo "MAILOS_E2E_CONSOLE_APPLICATION_ID=$CONSOLE_APPLICATION"
   # The secrets canary reads the stores and logs directly.
   echo "MAILOS_E2E_PG_DSN=postgres://$PG_USER:$PG_PASSWORD@$PG_HOST:$PG_PORT/$PG_DB?sslmode=disable"
   echo "MAILOS_E2E_REDIS_ADDR=$REDIS_HOST:$REDIS_PORT"
