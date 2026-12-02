@@ -28,6 +28,7 @@ package main
 //	GET  /oauth/userinfo                        401 for a console token
 //	POST /oauth/revoke                          200 (RFC 7009)
 //	GET  /oauth/logout                          302 to post_logout_redirect_uri
+//	GET  /api/iam/auth/frontchannel-logout      ends the IdP session, 302 to return_to (the end-session URL)
 //	POST /test/oidc/users                       {"login_hint","sub","tid","org_id","roles","tenant_role","acr","email","name","auth_age_seconds","platform"}
 
 import (
@@ -125,6 +126,9 @@ func (o *provider) mount(mux *http.ServeMux, m *minter) {
 	mux.HandleFunc("GET /oauth/userinfo", o.userinfo)
 	mux.HandleFunc("POST /oauth/revoke", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("GET /oauth/logout", o.logout)
+	// The IAM's hop before end_session that forgets the account's SSO
+	// entry: here, the browser's IdP session; then on to the logout.
+	mux.HandleFunc("GET /api/iam/auth/frontchannel-logout", o.frontchannelLogout)
 	// The IAM API: a console token names no IAM audience.
 	mux.HandleFunc("/api/v1/", o.iamAPI)
 	mux.HandleFunc("POST /test/oidc/users", m.guard(o.register))
@@ -429,6 +433,18 @@ func (o *provider) logout(w http.ResponseWriter, r *http.Request) {
 	o.session = ""
 	o.mu.Unlock()
 	http.Redirect(w, r, target, http.StatusFound)
+}
+
+func (o *provider) frontchannelLogout(w http.ResponseWriter, r *http.Request) {
+	next := r.URL.Query().Get("return_to")
+	if !strings.HasPrefix(next, o.iam.Issuer+"/oauth/logout?") {
+		oauthError(w, http.StatusBadRequest, "invalid_request", "return_to is not this IAM's end-session endpoint")
+		return
+	}
+	o.mu.Lock()
+	o.session = ""
+	o.mu.Unlock()
+	http.Redirect(w, r, next, http.StatusFound)
 }
 
 func (o *provider) clientList() []*client {
