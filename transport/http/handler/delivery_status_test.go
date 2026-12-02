@@ -57,7 +57,7 @@ func TestDeliveryStatusRoutes(t *testing.T) {
 	store := &evStore{rows: map[string]inbound.Record{}}
 	svc := inbound.NewService(apps, evTenants{}, store, evTx{}, &evDispatcher{}, log)
 	status := inbound.NewStatusService(apps, statusDeliveries{appID: app.ID, at: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}, store)
-	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"}), Tenants: evTenants{},
+	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudience: fakeiam.ConsoleAudience, ConsoleClientID: fakeiam.ConsoleClient}), Tenants: evTenants{},
 		Apps: apps, Audit: log}
 	g := middleware.Guard{Workspace: fakeacs.Holding(workspacerole.Admin), Audit: log}
 	r := gin.New()

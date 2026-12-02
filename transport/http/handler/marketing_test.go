@@ -179,7 +179,7 @@ func marketingRouter(t *testing.T, sender campaign.CampaignSender) (*fakeiam.IAM
 	cs := contact.NewService(m, m, mktTx{}, mktAudit{})
 	cm := mktCampaigns{m}
 	ps := campaign.NewService(campaign.Deps{Campaigns: cm, Targets: cm, Queue: cm, Sender: sender, Tx: mktTx{}, Audit: mktAudit{}}, campaign.Config{})
-	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"}), Tenants: mktTenants{}}
+	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudience: fakeiam.ConsoleAudience, ConsoleClientID: fakeiam.ConsoleClient}), Tenants: mktTenants{}}
 	people := &fakeacs.People{}
 	mktPeople.Store(iam, people)
 	g := middleware.Guard{Workspace: people}

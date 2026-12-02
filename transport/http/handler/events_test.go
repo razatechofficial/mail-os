@@ -100,7 +100,7 @@ func eventsRouter(t *testing.T) (*fakeiam.IAM, *gin.Engine, *evAudit, *evDispatc
 	log, disp := &evAudit{}, &evDispatcher{}
 	apps := appstest.New(appstest.Server("iam", evTenant, "iam.*"))
 	svc := inbound.NewService(apps, evTenants{}, &evStore{rows: map[string]inbound.Record{}}, evTx{}, disp, log)
-	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"}), Tenants: evTenants{},
+	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudience: fakeiam.ConsoleAudience, ConsoleClientID: fakeiam.ConsoleClient}), Tenants: evTenants{},
 		Apps: apps, Audit: log}
 	g := middleware.Guard{Workspace: fakeacs.Holding(workspacerole.Admin), Audit: log}
 	r := gin.New()
