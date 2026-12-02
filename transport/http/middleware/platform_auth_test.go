@@ -56,10 +56,10 @@ func TestPlanesRejectEachOther(t *testing.T) {
 	iam, r, ten := planes(t)
 	platform := iam.PlatformToken(fakeiam.PlatformUser{})
 	tenantTokens := map[string]string{
-		"tenant admin":    iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_admin"}}),
-		"console aud":     iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_admin"}, Audience: "mailos-console"}),
+		"tenant admin":    iam.UserToken(fakeiam.User{Tenant: tenant}),
+		"console aud":     iam.UserToken(fakeiam.User{Tenant: tenant, Audience: "mailos-console"}),
 		"service":         iam.ServiceToken("mailos-iam", tenant),
-		"lockbox-like":    iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_viewer"}, Extra: map[string]any{"act": map[string]any{"sub": "op"}}}),
+		"lockbox-like":    iam.UserToken(fakeiam.User{Tenant: tenant, Extra: map[string]any{"act": map[string]any{"sub": "op"}}}),
 		"platform+tid":    iam.PlatformToken(fakeiam.PlatformUser{Extra: map[string]any{"tid": tenant}}),
 		"platform+org":    iam.PlatformToken(fakeiam.PlatformUser{Extra: map[string]any{"org_id": tenant}}),
 		"platform+act":    iam.PlatformToken(fakeiam.PlatformUser{Extra: map[string]any{"act": map[string]any{"sub": "op"}}}),
