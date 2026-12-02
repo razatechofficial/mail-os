@@ -141,6 +141,21 @@ func TestOnlyAdministratorsManageApplications(t *testing.T) {
 	}
 }
 
+// AT-68 (MX6): the console's one client is reserved. A tenant registering
+// an application with its client ID is refused, so a console user never
+// becomes an application's caller or browser user.
+func TestConsoleClientIsReserved(t *testing.T) {
+	domain := fx.VerifiedDomain(t)
+	const console = "mailos-console-client" // e2e/run.sh MAILOS_CONSOLE_CLIENT_ID
+	r := fx.Admin(t).ExpectError(t, http.StatusUnprocessableEntity, "VALIDATION", http.MethodPost, "/api/v1/applications", map[string]any{
+		"name": "Console " + harness.Unique(), "kind": "server", "client_id": console, "environment": "live", "stream": "transactional",
+		"message_types": []string{"raw"}, "senders": []string{"*@" + domain}, "rate_limit_per_minute": 1, "daily_quota": 1,
+	})
+	if !strings.Contains(r.String(), "reserved") {
+		t.Fatalf("an application with the console's client: %s", r)
+	}
+}
+
 func TestSandboxCapturesWithoutDelivering(t *testing.T) {
 	domain := fx.VerifiedDomain(t)
 	app := register(t, domain, map[string]any{"environment": "sandbox"})

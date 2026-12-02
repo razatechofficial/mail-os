@@ -221,7 +221,6 @@ func TestRefusedTokens(t *testing.T) {
 		"not yet valid":             {Roles: []string{admin}, Extra: map[string]any{"nbf": time.Now().Add(time.Hour).Unix()}},
 		"another audience":          {Roles: []string{admin}, Audience: "xdr"},
 		"another issuer":            {Roles: []string{admin}, Extra: map[string]any{"iss": "https://evil.example.com"}},
-		"no tenant":                 {Roles: []string{admin}, Tenant: "-"},
 		"DPoP-bound sent as Bearer": {Roles: []string{admin}, JKT: "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"},
 		"no subject":                {Roles: []string{admin}, Extra: map[string]any{"sub": ""}},
 		"far-future issued-at":      {Roles: []string{admin}, Extra: map[string]any{"iat": time.Now().Add(24 * time.Hour).Unix()}},
@@ -237,6 +236,22 @@ func TestRefusedTokens(t *testing.T) {
 				t.Errorf("401 without a WWW-Authenticate error: %q", res.Header.Get("WWW-Authenticate"))
 			}
 		})
+	}
+}
+
+// AT-10: the console's token without a tid is the platform context, which
+// has no tenant path: every /api/v1 route is 404, the body of an unknown
+// path, never "all tenants".
+func TestConsoleTokenWithoutTenantIsNotFound(t *testing.T) {
+	tok, _ := fx.Env.UserToken(t, withTenant(harness.User{Roles: []string{admin}, Tenant: "-"}))
+	c := fx.Env.NewClient().WithBearer(tok)
+	unknown := c.ExpectError(t, http.StatusNotFound, "NOT_FOUND", http.MethodGet, "/api/v1/no-such-route", nil)
+	for _, r := range routes() {
+		res := c.Do(t, r.method, r.path, body(r))
+		if res.Status != http.StatusNotFound || res.Envelope().Error.Code != "NOT_FOUND" ||
+			res.Envelope().Error.Message != unknown.Envelope().Error.Message {
+			t.Errorf("no tid on %s %s = %s, want the 404 of an unknown path", r.method, r.path, res)
+		}
 	}
 }
 
