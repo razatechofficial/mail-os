@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 # MailOS image: the server, the worker, the Postgres migrator and the
 # bootstrap in one distroless nonroot image. The default target (server) has
 # the server as its entrypoint; the others are chosen with `command`. The
@@ -17,11 +17,11 @@
 # emptyDir at /tmp only if a future feature needs scratch space.
 
 # -------- Build stage --------
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS builder
 
 WORKDIR /src
 
-# Package set is constrained by golang:1.26-alpine; exact apk=versions churn on every base rebuild.
+# Package set is constrained by the pinned golang alpine base; exact apk=versions churn on every base rebuild.
 # hadolint ignore=DL3018
 RUN apk add --no-cache ca-certificates tzdata git
 
@@ -47,7 +47,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     done
 
 # -------- Runtime stage --------
-FROM gcr.io/distroless/static-debian12:nonroot AS runtime
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS runtime
 
 ARG VERSION=dev
 ARG COMMIT=unknown
