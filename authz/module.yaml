@@ -2,12 +2,15 @@
 # activations are written by MailOS from the IAM's signed PIM attestations
 # (op mailos.role_activation / mailos.role_eligibility), in the platform
 # scope of MailOS's platform binding (tenant selector "platform").
+# Version 2 adds the tenant plane, mailos/workspace (IAM ADR 0001 D4 item
+# 5): the six workspace roles, written by MailOS in each enabled
+# workspace's tenant scope (MailOS's binding there).
 prefix: mailos
-version: 1
+version: 2
 owner_team: mailos
 contact: mailos-oncall@mailos.example
 # Access reviews (every six months, IAM) cover who is eligible and who is
-# active.
+# active, and who holds a workspace role.
 reviewable_relations:
   - mailos/platform#eligible_platform_owner
   - mailos/platform#eligible_platform_operator
@@ -18,6 +21,12 @@ reviewable_relations:
   - mailos/platform#eligible_platform_support
   - mailos/platform#eligible_platform_log_admin
   - mailos/platform#eligible_platform_auditor
+  - mailos/workspace#admin
+  - mailos/workspace#template_editor
+  - mailos/workspace#template_publisher
+  - mailos/workspace#operator
+  - mailos/workspace#auditor
+  - mailos/workspace#viewer
 # Separation of duties: the person who holds the keys never also holds
 # the logs that record their use (CCM IAM-09).
 sod_pairs:
@@ -29,3 +38,9 @@ sensitive_permissions:
   - mailos/platform#export_audit
   - mailos/platform#manage_tenants
   - mailos/platform#stop_send
+  - mailos/workspace#providers_manage
+  - mailos/workspace#domains_manage
+  - mailos/workspace#messages_read_body
+  - mailos/workspace#audit_export
+  - mailos/workspace#applications_manage
+  - mailos/workspace#manage_roles

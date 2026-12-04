@@ -100,7 +100,7 @@ func (h *TemplateHandler) SaveDraft(c *gin.Context) {
 	}
 	d, warnings, err := h.svc.SaveDraft(c.Request.Context(), tenantOf(c), c.Param("id"), apptemplate.DraftInput{
 		Locale: in.Locale, Revision: in.Revision, Subject: in.Subject, Preheader: in.Preheader, Design: in.Design,
-		HTMLBody: in.HTMLBody, TextBody: in.TextBody, Variables: in.Variables}, editor(c))
+		HTMLBody: in.HTMLBody, TextBody: in.TextBody, Variables: in.Variables}, h.editor(c))
 	if err != nil {
 		response.FromError(c, err)
 		return
@@ -166,7 +166,7 @@ func (h *TemplateHandler) Restore(c *gin.Context) {
 	if !bind(c, &in) {
 		return
 	}
-	d, err := h.svc.Restore(c.Request.Context(), tenantOf(c), c.Param("id"), number, in.Locale, in.Revision, editor(c))
+	d, err := h.svc.Restore(c.Request.Context(), tenantOf(c), c.Param("id"), number, in.Locale, in.Revision, h.editor(c))
 	if err != nil {
 		response.FromError(c, err)
 		return

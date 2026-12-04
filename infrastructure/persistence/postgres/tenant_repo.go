@@ -45,9 +45,9 @@ func (r *TenantRepository) Create(ctx context.Context, t domain.Tenant) error {
 func (r *TenantRepository) Settings(ctx context.Context, id string) (domain.Settings, error) {
 	s := domain.Settings{TenantID: id}
 	err := QuerierFromContext(ctx, r.db).QueryRow(ctx, `
-		SELECT four_eyes_publish, message_retention_days, COALESCE(updated_by, ''), updated_at
+		SELECT four_eyes_publish, four_eyes_roles, message_retention_days, COALESCE(updated_by, ''), updated_at
 		FROM tenant_settings WHERE org_id = $1`, id).
-		Scan(&s.FourEyesPublish, &s.MessageRetentionDays, &s.UpdatedBy, &s.UpdatedAt)
+		Scan(&s.FourEyesPublish, &s.FourEyesRoles, &s.MessageRetentionDays, &s.UpdatedBy, &s.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, nil
 	}
@@ -57,11 +57,12 @@ func (r *TenantRepository) Settings(ctx context.Context, id string) (domain.Sett
 // SaveSettings upserts settings.
 func (r *TenantRepository) SaveSettings(ctx context.Context, s domain.Settings) error {
 	_, err := QuerierFromContext(ctx, r.db).Exec(ctx, `
-		INSERT INTO tenant_settings (org_id, four_eyes_publish, message_retention_days, updated_by, updated_at)
-		VALUES ($1, $2, $3, NULLIF($4, ''), $5)
+		INSERT INTO tenant_settings (org_id, four_eyes_publish, four_eyes_roles, message_retention_days, updated_by, updated_at)
+		VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6)
 		ON CONFLICT (org_id) DO UPDATE SET four_eyes_publish = EXCLUDED.four_eyes_publish,
+			four_eyes_roles = EXCLUDED.four_eyes_roles,
 			message_retention_days = EXCLUDED.message_retention_days, updated_by = EXCLUDED.updated_by,
 			updated_at = EXCLUDED.updated_at`,
-		s.TenantID, s.FourEyesPublish, s.MessageRetentionDays, s.UpdatedBy, s.UpdatedAt)
+		s.TenantID, s.FourEyesPublish, s.FourEyesRoles, s.MessageRetentionDays, s.UpdatedBy, s.UpdatedAt)
 	return err
 }

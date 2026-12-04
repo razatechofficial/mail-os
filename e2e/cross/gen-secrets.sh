@@ -73,15 +73,18 @@ fi
 [ -s saml.crt ] || openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=mailos-p1-cross SAML" \
   -keyout saml.key -out saml.crt 2>/dev/null
 [ -s superadmin.pw ] || echo "Cross-Superadmin-$(openssl rand -hex 8)-9!" >superadmin.pw
+# The MailOS Console application's client secret (MAILOS_CONSOLE_CLIENT_SECRET):
+# iam-init registers its hash, setup hands it to the console.
+[ -s mailos-console.secret ] || openssl rand -hex 32 >mailos-console.secret
 [ -s hooks.token ] || openssl rand -hex 32 >hooks.token
 [ -s iam-tenant ] || cat /proc/sys/kernel/random/uuid >iam-tenant
 
 cp ca.pem acs-server.crt acs-server.key audit-signing.pem "$OUT/acs/"
-cp ca.pem iam-core.crt iam-core.key acs-approval.pem jwt_private.pem jwt_public.pem saml.crt saml.key superadmin.pw "$OUT/iam/"
+cp ca.pem iam-core.crt iam-core.key acs-approval.pem jwt_private.pem jwt_public.pem saml.crt saml.key superadmin.pw mailos-console.secret "$OUT/iam/"
 cp iam-tls.crt iam-tls.key "$OUT/nginx/"
 cp ca.pem mailos-runtime.crt mailos-runtime.key "$OUT/ms/"
 cp ca.pem mailos-runtime.crt mailos-runtime.key mailos-publisher.crt mailos-publisher.key ci-issuer.crt ci-issuer.key \
-  superadmin.pw hooks.token "$OUT/pw/"
+  superadmin.pw hooks.token mailos-console.secret "$OUT/pw/"
 
 pgurl() { echo "postgres://$1:$(pw "$2")@127.0.0.1:$PG/$3?sslmode=disable"; }
 cd "$OUT/env"
@@ -188,8 +191,8 @@ ACS_CI_JWKS_CA_FILE=/secrets/iam/ca.pem
 ACS_POLL_INTERVAL=5s
 EOT
 
-# MailOS server; setup adds ACS_CLIENT_ID, IAM_AUDIENCE and
-# IAM_CONSOLE_AUDIENCES (/work/ms.env) once the IAM holds MailOS's clients.
+# MailOS server; setup adds ACS_CLIENT_ID, IAM_AUDIENCE, MAILOS_CONSOLE_CLIENT_ID
+# and MAILOS_CONSOLE_RESOURCE (/work/ms.env) once the IAM holds MailOS's clients.
 cat >ms.env <<EOT
 APP_ENV=e2e
 CONFIG_DIR=/work/no-config

@@ -411,7 +411,7 @@ func TestOAuthBearerAndXOAuth2(t *testing.T) {
 	refused := map[string]string{
 		"unknown client":   h.iam.ServiceToken("not-an-application", tenant),
 		"another tenant":   h.iam.ServiceToken("core-banking", "0a1b2c3d-0000-4000-8000-000000000009"),
-		"user token":       h.iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{"mailos_admin"}}),
+		"user token":       h.iam.UserToken(fakeiam.User{Tenant: tenant}),
 		"dpop-bound token": h.iam.UserToken(fakeiam.User{ClientID: "core-banking", JKT: "abc"}),
 		"not a token":      "abc.def.ghi",
 	}

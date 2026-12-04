@@ -28,7 +28,10 @@ type PlatformRoutes interface {
 }
 
 // Route group prefixes. Each authenticated route is in exactly one: the
-// tenant plane's or the platform plane's, each behind its own token rules.
+// tenant API's or the platform API's. The console's one token serves both,
+// each in its own context (IAM ADR 0001 D8): /api/v1 needs a tid,
+// /api/platform/v1 needs none, and a token of the other context is
+// answered 404 like a path that does not exist (D12 step 2).
 const (
 	TenantPrefix   = "/api/v1"
 	PlatformPrefix = "/api/platform/v1"
@@ -62,10 +65,11 @@ type Deps struct {
 }
 
 // NewRouter builds the engine: global middleware, health, the OpenAPI
-// document, then every feature's routes under /api/v1 behind tenant-plane
+// document, then every feature's routes under /api/v1 behind tenant
 // authentication and the tenant rate limit, and the platform API under
-// /api/platform/v1 behind platform authentication (ADR 0001 §3.3: a token
-// accepted by one group is refused by the other).
+// /api/platform/v1 behind platform authentication. A console token of one
+// context is 404 in the other group, the body of an unknown path; every
+// other token is accepted by one group at most.
 func NewRouter(cfg *config.Config, d Deps, routes ...Routes) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
@@ -79,6 +83,9 @@ func NewRouter(cfg *config.Config, d Deps, routes ...Routes) *gin.Engine {
 		r.Use(otelgin.Middleware(cfg.App.Name))
 	}
 	r.Use(middleware.SecurityHeaders(), middleware.CORS(cfg.CORS.Origins), middleware.BodyLimit(cfg.HTTP.BodyLimit()))
+
+	// An unknown path and a path of the other context answer alike (D7).
+	r.NoRoute(middleware.NotFound)
 
 	r.GET("/health", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 	r.GET("/ready", func(c *gin.Context) {

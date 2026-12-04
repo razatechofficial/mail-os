@@ -30,5 +30,11 @@ iam:
   issuer: http://localhost:8081
   audience: mailos
 
+# The console's one client: set MAILOS_CONSOLE_CLIENT_ID to the client
+# `iam-init console --product mailos` printed; unset, no console token is
+# accepted.
+console:
+  resource: mailos-console
+
 rate_limit:
   enabled: true

@@ -29,6 +29,11 @@ redis:
 iam:
   audience: mailos
 
+# The console's one client (MAILOS_CONSOLE_CLIENT_ID, from Vault) and its
+# tokens' one audience (IAM ADR 0001 D2, DEC-08).
+console:
+  resource: mailos-console
+
 retention:
   message_days: 30
 

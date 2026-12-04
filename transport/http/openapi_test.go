@@ -45,6 +45,7 @@ func allRoutes() []Routes {
 		handler.NewSuppressionHandler(nil, nil),
 		handler.NewWebhookHandler(nil, nil),
 		handler.NewAnalyticsHandler(nil),
+		handler.NewWorkspaceRolesHandler(nil),
 	}
 }
 
@@ -274,5 +275,17 @@ func TestOpenAPIServed(t *testing.T) {
 	var doc map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil || doc["openapi"] != "3.1.0" {
 		t.Fatalf("served document: %v %v", err, doc["openapi"])
+	}
+}
+
+// MX4: the document names RFC 9470's 401 for a tenant step-up and never
+// the old 403 STEP_UP_REQUIRED.
+func TestOpenAPIStepUpIs401(t *testing.T) {
+	spec := string(openapi.Spec())
+	if strings.Contains(spec, "STEP_UP_REQUIRED") {
+		t.Fatal("openapi.json still documents 403 STEP_UP_REQUIRED")
+	}
+	if !strings.Contains(spec, `"INSUFFICIENT_USER_AUTHENTICATION"`) || !strings.Contains(spec, "401 INSUFFICIENT_USER_AUTHENTICATION") {
+		t.Fatal("openapi.json does not document the 401 INSUFFICIENT_USER_AUTHENTICATION challenge")
 	}
 }

@@ -19,15 +19,16 @@ import (
 
 // Config is the whole service configuration.
 type Config struct {
-	App         App         `yaml:"app"`
-	HTTP        HTTP        `yaml:"http"`
-	GRPC        GRPC        `yaml:"grpc"`
-	CORS        CORS        `yaml:"cors"`
-	Postgres    Postgres    `yaml:"postgres"`
-	Redis       Redis       `yaml:"redis"`
-	IAM         IAM         `yaml:"iam"`
-	ACS         ACS         `yaml:"acs"`
-	Platform    Platform    `yaml:"platform"`
+	App      App      `yaml:"app"`
+	HTTP     HTTP     `yaml:"http"`
+	GRPC     GRPC     `yaml:"grpc"`
+	CORS     CORS     `yaml:"cors"`
+	Postgres Postgres `yaml:"postgres"`
+	Redis    Redis    `yaml:"redis"`
+	IAM      IAM      `yaml:"iam"`
+	ACS      ACS      `yaml:"acs"`
+	// Console is the MailOS console's one OIDC client (IAM ADR 0001 D2).
+	Console     Console     `yaml:"console"`
 	Idempotency Idempotency `yaml:"idempotency"`
 	StepUp      StepUp      `yaml:"step_up"`
 	Kafka       Kafka       `yaml:"kafka"`
@@ -171,14 +172,12 @@ func (r Redis) Addr() string { return fmt.Sprintf("%s:%d", r.Host, r.Port) }
 type IAM struct {
 	// Issuer is the IAM origin (RFC 8414); its discovery document names the JWKS.
 	Issuer string `yaml:"issuer" env:"IAM_ISSUER" env-default:""`
-	// Audience is MailOS's resource identifier: service tokens must carry
-	// exactly it, user tokens it or one of ConsoleAudiences.
-	Audience string `yaml:"audience" env:"IAM_AUDIENCE" env-default:"mailos"`
-	// ConsoleAudiences are the MailOS console's OAuth client IDs. A console
-	// user's access token is issued to that client, so its aud names it.
-	ConsoleAudiences []string      `yaml:"console_audiences" env:"IAM_CONSOLE_AUDIENCES" env-separator:","`
-	JWKSCacheTTL     time.Duration `yaml:"jwks_cache_ttl" env:"IAM_JWKS_CACHE_TTL" env-default:"10m"`
-	ClockSkew        time.Duration `yaml:"clock_skew" env:"IAM_CLOCK_SKEW" env-default:"60s"`
+	// Audience is MailOS's resource identifier for services and for the
+	// browser users of spa applications: service tokens must carry exactly
+	// it. Console tokens carry Console.Resource instead.
+	Audience     string        `yaml:"audience" env:"IAM_AUDIENCE" env-default:"mailos"`
+	JWKSCacheTTL time.Duration `yaml:"jwks_cache_ttl" env:"IAM_JWKS_CACHE_TTL" env-default:"10m"`
+	ClockSkew    time.Duration `yaml:"clock_skew" env:"IAM_CLOCK_SKEW" env-default:"60s"`
 	// CAFile verifies the IAM origin's certificate when it is not publicly trusted.
 	CAFile string `yaml:"ca_file" env:"IAM_CA_FILE" env-default:""`
 	// ServiceClientID is IAM's own OAuth client (contract §1). MailOS seeds
@@ -195,11 +194,55 @@ type Idempotency struct {
 	TTL time.Duration `yaml:"ttl" env:"IDEMPOTENCY_KEY_TTL" env-default:"24h"`
 }
 
-// StepUp is the fresh-MFA rule for sensitive operations (contract §5).
+// StepUp is the tenant rows of the operation table (IAM ADR 0001 D9,
+// domain/access): the sensitive class's fresh-MFA rule (contract §5) and
+// the floor of every tenant read and write.
 type StepUp struct {
 	MaxAge time.Duration `yaml:"max_age" env:"STEP_UP_MAX_AGE" env-default:"5m"`
 	// ACR is the weakest sign-in that satisfies step-up.
 	ACR string `yaml:"acr" env:"STEP_UP_ACR" env-default:"urn:iam:acr:mfa"`
+	// TenantACR is the minimum acr of every tenant read and write (D9:
+	// urn:iam:acr:mfa); empty keeps today's rule, none. Set it only once
+	// the IAM's access policy for the MailOS console requires MFA in every
+	// enabled workspace (DEC-15), or password-only members get 401 on
+	// every request.
+	TenantACR string `yaml:"tenant_acr" env:"TENANT_ACR_FLOOR" env-default:""`
+	// TenantMaxAge bounds auth_time on tenant reads and writes (D9: the
+	// console's absolute session limit, 12h); 0 leaves it to the IAM's and
+	// the console's session limits.
+	TenantMaxAge time.Duration `yaml:"tenant_max_age" env:"TENANT_MAX_AGE" env-default:"0s"`
+}
+
+// tenantACRs are the acr values a tenant floor or STEP_UP_ACR may name,
+// weakest first (domain/access ranks them).
+var tenantACRs = []string{"urn:iam:acr:password", "urn:iam:acr:mfa", "urn:iam:acr:phishing-resistant", "urn:iam:acr:aal3"}
+
+func acrIndex(acr string) int {
+	for i, a := range tenantACRs {
+		if a == acr {
+			return i
+		}
+	}
+	return -1
+}
+
+func (s StepUp) validate() error {
+	if s.MaxAge < time.Minute || s.MaxAge > 5*time.Minute {
+		return fmt.Errorf("STEP_UP_MAX_AGE must be between 1m and 5m (contract §5)")
+	}
+	if acrIndex(s.ACR) < 0 {
+		return fmt.Errorf("STEP_UP_ACR must be one of %s", strings.Join(tenantACRs, ", "))
+	}
+	if s.TenantACR != "" && acrIndex(s.TenantACR) < 0 {
+		return fmt.Errorf("TENANT_ACR_FLOOR must be empty or one of %s", strings.Join(tenantACRs, ", "))
+	}
+	if acrIndex(s.TenantACR) > acrIndex(s.ACR) {
+		return fmt.Errorf("TENANT_ACR_FLOOR may not be stronger than STEP_UP_ACR")
+	}
+	if s.TenantMaxAge != 0 && (s.TenantMaxAge < time.Hour || s.TenantMaxAge > 24*time.Hour) {
+		return fmt.Errorf("TENANT_MAX_AGE must be 0 or between 1h and 24h")
+	}
+	return nil
 }
 
 // Kafka is the broker MailOS consumes signed IAM events from and, with the
@@ -379,6 +422,9 @@ func Load() (*Config, error) {
 	if cfg.App.Env == "" {
 		cfg.App.Env = env
 	}
+	if err := refuseRemoved(os.Getenv); err != nil {
+		return nil, fmt.Errorf("validation failed: %w", err)
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("validation failed: %w", err)
 	}
@@ -461,21 +507,18 @@ func (c *Config) Validate() error {
 	if err := c.IAM.validateSystemApplication(plaintext); err != nil {
 		return err
 	}
-	if err := c.ACS.validate(plaintext); err != nil {
+	if err := c.ACS.validate(plaintext, c.App.IsProduction()); err != nil {
 		return err
 	}
-	if err := c.Platform.validate(c.ACS, c.IAM.ConsoleAudiences); err != nil {
+	if err := c.Console.validate(c.App.IsProduction() || c.ACS.Enabled(), c.IAM); err != nil {
 		return err
 	}
 	if c.Idempotency.TTL < time.Hour || c.Idempotency.TTL > 7*24*time.Hour {
 		return fmt.Errorf("IDEMPOTENCY_KEY_TTL must be between 1h and 168h")
 	}
 
-	if c.StepUp.MaxAge < time.Minute || c.StepUp.MaxAge > 5*time.Minute {
-		return fmt.Errorf("STEP_UP_MAX_AGE must be between 1m and 5m (contract §5)")
-	}
-	if strings.TrimSpace(c.StepUp.ACR) == "" {
-		return fmt.Errorf("STEP_UP_ACR is required")
+	if err := c.StepUp.validate(); err != nil {
+		return err
 	}
 
 	if err := c.KeyManager.validate(); err != nil {

@@ -1,0 +1,14 @@
+# maxUnavailable, not minAvailable: a one-replica overlay can still drain.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: mailos-server
+  labels:
+    app.kubernetes.io/name: mailos
+    app.kubernetes.io/component: server
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mailos
+      app.kubernetes.io/component: server

@@ -19,7 +19,9 @@ import (
 	domainmsg "github.com/razatechofficial/mail-os/domain/message"
 	"github.com/razatechofficial/mail-os/domain/suppression"
 	domaintenant "github.com/razatechofficial/mail-os/domain/tenant"
+	"github.com/razatechofficial/mail-os/domain/workspacerole"
 	"github.com/razatechofficial/mail-os/infrastructure/jwt"
+	"github.com/razatechofficial/mail-os/internal/testutil/fakeacs"
 	"github.com/razatechofficial/mail-os/internal/testutil/fakeiam"
 	apperrors "github.com/razatechofficial/mail-os/pkg/errors"
 	grpctransport "github.com/razatechofficial/mail-os/transport/grpc"
@@ -79,9 +81,9 @@ func newMailClient(t *testing.T) (*fakeiam.IAM, v1.MailServiceClient, *appmsg.Se
 	repo := &msgStore{msgs: map[string]domainmsg.Message{}}
 	svc := appmsg.NewService(appmsg.Deps{Repo: repo, Queue: nopQueue{}, Suppressions: noSuppressions{}, Tenants: msgTenants{},
 		Audit: &auditLog{}}, appmsg.Config{Attachments: attachmentLimits})
-	auth := &grpctransport.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"})}
+	auth := &grpctransport.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudience: fakeiam.ConsoleAudience, ConsoleClientID: fakeiam.ConsoleClient})}
 	srv := grpclib.NewServer(grpclib.ChainUnaryInterceptor(auth.Unary()))
-	v1.RegisterMailServiceServer(srv, &MailService{Messages: svc, Tenants: tenants{}})
+	v1.RegisterMailServiceServer(srv, &MailService{Messages: svc, Tenants: tenants{}, Workspace: fakeacs.Holding(workspacerole.Operator)})
 	lis := bufconn.Listen(1 << 20)
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
@@ -96,7 +98,7 @@ func newMailClient(t *testing.T) (*fakeiam.IAM, v1.MailServiceClient, *appmsg.Se
 }
 
 func operatorToken(iam *fakeiam.IAM) context.Context {
-	return withToken(iam.UserToken(fakeiam.User{Tenant: tenant, Roles: []string{string(access.RoleOperator)}}))
+	return withToken(iam.UserToken(fakeiam.User{Tenant: tenant}))
 }
 
 func TestSendEmailWithAttachmentsOverGRPC(t *testing.T) {
@@ -140,8 +142,7 @@ func TestSendEmailAttachmentLimitsMatchHTTP(t *testing.T) {
 			// The HTTP handler renders the service's error: its message and
 			// details are the 422 body.
 			in := sendInput(tenant, req)
-			_, httpErr := svc.Send(access.WithPrincipal(context.Background(), access.Principal{Kind: access.KindUser, Subject: "user-1", TenantID: tenant,
-				Roles: []access.Role{access.RoleOperator}}), in)
+			_, httpErr := svc.Send(access.WithPrincipal(context.Background(), access.Principal{Kind: access.KindUser, Subject: "user-1", TenantID: tenant}), in)
 			want := apperrors.DetailsOf(httpErr)
 			if len(want) == 0 || !reflect.DeepEqual(grpctransport.FieldErrors(err), want) ||
 				status.Convert(err).Message() != apperrors.UserMessage(httpErr) {

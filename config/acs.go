@@ -6,12 +6,18 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
-// ACS is the central authorization service (MailOS ADR 0001 §3.4): MailOS
-// checks every platform API request there, and writes the platform role
-// activations the IAM attests. With no endpoint the platform API is off
-// (its routes answer 503); the tenant plane does not use ACS yet.
+// ACS is the central authorization service (MailOS ADR 0001 §3.4; IAM ADR
+// 0001 2b): MailOS checks every platform API request there, writes the
+// platform role activations the IAM attests, and decides every console
+// user's tenant request there (mailos/workspace, module v2) and writes
+// the workspace roles. With no endpoint, or no ConsoleApplicationID, the
+// platform API and every console user's tenant request answer 503:
+// nothing falls back to roles in tokens. Production refuses to start
+// without both.
 //
 // MailOS reaches ACS's app gateway over gRPC with its own client
 // certificate and an access token for api://acs the IAM issues to that
@@ -37,12 +43,32 @@ type ACS struct {
 	Insecure bool `yaml:"insecure" env:"ACS_INSECURE" env-default:"false"`
 	// Timeout bounds each ACS call.
 	Timeout time.Duration `yaml:"timeout" env:"ACS_TIMEOUT" env-default:"3s"`
+	// ConsoleApplicationID is the MailOS Console application's UUID in the
+	// IAM (platform-owned, B-1): the IAM's enablement of MailOS for a
+	// workspace is product_enablement:<tenant>_<it>, which MailOS links to
+	// mailos/workspace:<tenant>. MailOS's ACS home tenant (DEC-27, not
+	// decided) is not configured here: every tenant-plane call names the
+	// token's workspace, and a workspace MailOS is not bound or enabled in
+	// is 404.
+	ConsoleApplicationID string `yaml:"console_application_id" env:"MAILOS_CONSOLE_APPLICATION_ID" env-default:""`
+}
+
+// TenantPlane reports whether console users' tenant requests can be
+// decided (an endpoint and the Console application).
+func (a ACS) TenantPlane() bool {
+	return a.Enabled() && strings.TrimSpace(a.ConsoleApplicationID) != ""
 }
 
 // Enabled reports whether ACS is configured.
 func (a ACS) Enabled() bool { return strings.TrimSpace(a.Endpoint) != "" }
 
-func (a ACS) validate(plaintext bool) error {
+func (a ACS) validate(plaintext, production bool) error {
+	if production && !a.TenantPlane() {
+		return fmt.Errorf("ACS_ENDPOINT and MAILOS_CONSOLE_APPLICATION_ID are required in production: the tenant plane is decided in ACS")
+	}
+	if id := strings.TrimSpace(a.ConsoleApplicationID); id != "" && uuid.Validate(id) != nil {
+		return fmt.Errorf("MAILOS_CONSOLE_APPLICATION_ID must be the Console application's UUID")
+	}
 	if !a.Enabled() {
 		return nil
 	}

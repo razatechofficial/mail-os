@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/hibiken/asynq"
@@ -22,10 +23,13 @@ import (
 	"github.com/razatechofficial/mail-os/application/smtpcred"
 	apptemplate "github.com/razatechofficial/mail-os/application/template"
 	"github.com/razatechofficial/mail-os/application/tenant"
+	"github.com/razatechofficial/mail-os/application/workspaceroles"
 	"github.com/razatechofficial/mail-os/config"
 	"github.com/razatechofficial/mail-os/domain/access"
 	domainapp "github.com/razatechofficial/mail-os/domain/application"
 	"github.com/razatechofficial/mail-os/domain/message"
+	"github.com/razatechofficial/mail-os/domain/workspacerole"
+	"github.com/razatechofficial/mail-os/infrastructure/acs"
 	"github.com/razatechofficial/mail-os/infrastructure/audit"
 	"github.com/razatechofficial/mail-os/infrastructure/cache/redis"
 	"github.com/razatechofficial/mail-os/infrastructure/dnscheck"
@@ -69,6 +73,11 @@ type Container struct {
 	Auth     *middleware.Auth
 	Guard    middleware.Guard
 	GRPCAuth *grpctransport.Auth
+	// ACS is the one ACS client (platform and tenant planes; nil without
+	// ACS_ENDPOINT); Workspace is the tenant plane on it (nil without the
+	// Console application too): without it console users answer 503.
+	ACS       *acs.Client
+	Workspace *acs.Workspace
 	// PlatformAuth and PlatformGuard protect the platform API
 	// (platform.go); PlatformRoutes are its route sets.
 	PlatformAuth   *middleware.PlatformAuth
@@ -196,8 +205,11 @@ func (c *Container) buildInfrastructure(ctx context.Context) error {
 		httpClient.Transport = &http.Transport{TLSClientConfig: tc}
 	}
 	c.iamHTTP = httpClient
+	// The console's one client and audience (IAM ADR 0001 D2, D12 step 1);
+	// services keep IAM_AUDIENCE.
 	c.Verifier = jwt.NewVerifier(jwt.Config{Issuer: cfg.IAM.Issuer, Audience: cfg.IAM.Audience,
-		ConsoleAudiences: cfg.IAM.ConsoleAudiences, CacheTTL: cfg.IAM.JWKSCacheTTL, ClockSkew: cfg.IAM.ClockSkew, HTTPClient: httpClient})
+		ConsoleAudience: cfg.Console.Resource, ConsoleClientID: cfg.Console.ClientID,
+		CacheTTL: cfg.IAM.JWKSCacheTTL, ClockSkew: cfg.IAM.ClockSkew, HTTPClient: httpClient})
 
 	if cfg.E2EHooks.Enabled {
 		c.E2ESink = mailer.NewE2ESink(rdb.Client, message.Address{Name: cfg.SMTP.FromName, Email: cfg.SMTP.FromAddr})
@@ -228,11 +240,24 @@ func (c *Container) buildCore(ctx context.Context) error {
 		Verifier: c.Verifier, DPoP: dpop.NewVerifier(c.Redis, time.Minute), Tenants: c.Tenants, Audit: c.Audit,
 		TrustForwarded: len(cfg.HTTP.TrustedProxies) > 0,
 	}
-	c.Guard = middleware.Guard{StepUp: access.StepUpPolicy{MaxAge: cfg.StepUp.MaxAge, ACR: cfg.StepUp.ACR}, Audit: c.Audit}
+	ops, err := access.NewOperations(access.TenantAssurance{Floor: cfg.StepUp.TenantACR, SessionMaxAge: cfg.StepUp.TenantMaxAge,
+		SensitiveACR: cfg.StepUp.ACR, SensitiveMaxAge: cfg.StepUp.MaxAge})
+	if err != nil {
+		return fmt.Errorf("operation table: %w", err)
+	}
+	if err := c.buildACS(); err != nil {
+		return err
+	}
+	c.Guard = middleware.Guard{Operations: ops, Tenants: c.Tenants, Audit: c.Audit}
+	if c.Workspace != nil {
+		c.Guard.Workspace = c.Workspace
+	}
 	c.GRPCAuth = &grpctransport.Auth{Verifier: c.Verifier}
 
 	c.Routes = append(c.Routes,
 		handler.NewTenantHandler(c.Tenants, c.TenantRepo),
+		handler.NewWorkspaceRolesHandler(workspaceroles.NewService(c.roleStore(), postgres.NewWorkspaceRoleRequestRepository(c.DB),
+			c.Tenants, c.Audit)),
 		handler.NewAuditLogHandler(auditlog.NewService(c.AuditRepo, c.Audit)),
 	)
 	c.Tasks = append(c.Tasks, func(s *worker.Server) error {
@@ -251,6 +276,56 @@ func (c *Container) buildCore(ctx context.Context) error {
 		return nil
 	})
 	return nil
+}
+
+// buildACS dials ACS once for both planes. The tenant plane needs the
+// Console application too (product_enablement:<tenant>_<it>); without
+// either, console users answer 503 and nothing falls back to roles.
+func (c *Container) buildACS() error {
+	cfg := c.Cfg
+	if !cfg.ACS.Enabled() {
+		logger.Warn("ACS_ENDPOINT is not set: the platform API and console users' tenant requests answer 503")
+		return nil
+	}
+	client, err := acs.Dial(acs.Config{Endpoint: cfg.ACS.Endpoint, ServerName: cfg.ACS.ServerName, CAFile: cfg.ACS.CAFile,
+		CertFile: cfg.ACS.CertFile, KeyFile: cfg.ACS.KeyFile, TokenURL: cfg.ACS.TokenURL, ClientID: cfg.ACS.ClientID,
+		Insecure: cfg.ACS.Insecure, Timeout: cfg.ACS.Timeout})
+	if err != nil {
+		return fmt.Errorf("acs: %w", err)
+	}
+	c.closers = append(c.closers, func() { _ = client.Close() })
+	c.ACS = client
+	if !cfg.ACS.TenantPlane() {
+		logger.Warn("MAILOS_CONSOLE_APPLICATION_ID is not set: console users' tenant requests answer 503")
+		return nil
+	}
+	c.Workspace = &acs.Workspace{Client: client, Product: strings.ToLower(strings.TrimSpace(cfg.ACS.ConsoleApplicationID)),
+		Tokens: redis.ZedTokens{C: c.Redis}}
+	return nil
+}
+
+// roleStore is the tenant plane the role-assignment API writes to. Without
+// it every call answers 503 (the guard refuses console users first).
+func (c *Container) roleStore() workspaceroles.Store {
+	if c.Workspace == nil {
+		return noTenantPlane{}
+	}
+	return c.Workspace
+}
+
+// noTenantPlane is ACS not configured: nothing is read or written.
+type noTenantPlane struct{}
+
+func (noTenantPlane) Holdings(context.Context, string) ([]acs.RoleHolding, error) {
+	return nil, acs.ErrUnavailable
+}
+
+func (noTenantPlane) WriteRoles(context.Context, string, []acs.RoleHolding, []acs.RoleHolding, string) (string, error) {
+	return "", acs.ErrUnavailable
+}
+
+func (noTenantPlane) DecideEach(context.Context, string, string, []workspacerole.Permission) ([]bool, error) {
+	return nil, acs.ErrUnavailable
 }
 
 // Ready checks Postgres and Redis.
@@ -275,8 +350,14 @@ func (c *Container) Close() {
 // application from configuration (idempotent; safe on every replica).
 func (c *Container) buildApplications(ctx context.Context, domains applications.Domains) error {
 	cfg := c.Cfg
+	// The console's client is never an application (MX6, AT-68): a tenant
+	// registering it would turn console users into its browser users.
+	var reserved []string
+	if cfg.Console.Enabled() {
+		reserved = []string{cfg.Console.ClientID}
+	}
 	c.Apps = applications.NewService(postgres.NewApplicationRepository(c.DB), domains, c.Redis, c.Tenants, c.Audit,
-		applications.Config{AllowPlaintext: cfg.App.AllowsPlaintext(), ReservedClients: cfg.IAM.ConsoleAudiences})
+		applications.Config{AllowPlaintext: cfg.App.AllowsPlaintext(), ReservedClients: reserved})
 	c.Auth.Apps = c.Apps
 	c.GRPCAuth.Apps = c.Apps
 	c.Routes = append(c.Routes, handler.NewApplicationHandler(c.Apps))

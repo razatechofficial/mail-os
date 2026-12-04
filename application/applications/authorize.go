@@ -103,7 +103,7 @@ func (s *Service) ResolveBrowser(ctx context.Context, p access.Principal) (domai
 	if err := sameTenant(a, p.TenantID); err != nil {
 		return a, p, true, err
 	}
-	p.Roles, p.SelfService, p.ApplicationID, p.TenantID = nil, true, a.ID, strings.ToLower(a.TenantID)
+	p.SelfService, p.ApplicationID, p.TenantID = true, a.ID, strings.ToLower(a.TenantID)
 	return a, p, true, nil
 }
 

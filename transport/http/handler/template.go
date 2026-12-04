@@ -2,7 +2,6 @@ package handler
 
 import (
 	"encoding/json"
-	"slices"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -10,6 +9,7 @@ import (
 	apptemplate "github.com/razatechofficial/mail-os/application/template"
 	"github.com/razatechofficial/mail-os/domain/access"
 	domain "github.com/razatechofficial/mail-os/domain/template"
+	"github.com/razatechofficial/mail-os/domain/workspacerole"
 	"github.com/razatechofficial/mail-os/pkg/pagination"
 	"github.com/razatechofficial/mail-os/transport/http/middleware"
 	"github.com/razatechofficial/mail-os/transport/http/response"
@@ -22,6 +22,8 @@ type TemplateHandler struct {
 	svc     *apptemplate.Service
 	limiter middleware.WindowCounter
 	limits  TemplateLimits
+	// guard answers the raw-HTML mode (ACS edit_raw_html); set by Mount.
+	guard middleware.Guard
 }
 
 // TemplateLimits are the per-user limits on the costly endpoints; 0 turns
@@ -41,6 +43,7 @@ func NewTemplateHandler(svc *apptemplate.Service, limiter middleware.WindowCount
 // publishers and admins, test sends for all three, delete and branding for
 // admins.
 func (h *TemplateHandler) Mount(api *gin.RouterGroup, g middleware.Guard) {
+	h.guard = g
 	read, edit := g.Require(access.PermTemplatesRead), g.Require(access.PermTemplatesEdit)
 	api.GET("/templates", read, h.List)
 	api.POST("/templates", edit, h.Create)
@@ -64,10 +67,11 @@ func (h *TemplateHandler) Mount(api *gin.RouterGroup, g middleware.Guard) {
 	api.PUT("/template-branding", g.Require(access.PermBrandingEdit), h.UpdateBranding)
 }
 
-// editor is the caller as a content editor.
-func editor(c *gin.Context) apptemplate.Editor {
+// editor is the caller as a content editor. The raw-HTML mode is ACS's
+// edit_raw_html (today's administrators); an ACS error refuses it.
+func (h *TemplateHandler) editor(c *gin.Context) apptemplate.Editor {
 	p := middleware.PrincipalFrom(c)
-	return apptemplate.Editor{ID: p.Actor(), Admin: slices.Contains(p.Roles, access.RoleAdmin)}
+	return apptemplate.Editor{ID: p.Actor(), Admin: h.guard.Allowed(c, workspacerole.EditRawHTML)}
 }
 
 func tenantOf(c *gin.Context) string { return middleware.PrincipalFrom(c).TenantID }

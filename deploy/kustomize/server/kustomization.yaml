@@ -1,0 +1,10 @@
+# mailos-server: cmd/server (REST, gRPC, metrics). Image name mailos; the
+# overlay sets the registry, tag and digest.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - deployment.yaml
+  - service.yaml
+  - pdb.yaml
+  - hpa.yaml

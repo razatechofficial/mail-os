@@ -3,6 +3,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -12,6 +13,8 @@ import (
 	appmsg "github.com/razatechofficial/mail-os/application/message"
 	"github.com/razatechofficial/mail-os/domain/access"
 	domainmsg "github.com/razatechofficial/mail-os/domain/message"
+	"github.com/razatechofficial/mail-os/domain/workspacerole"
+	"github.com/razatechofficial/mail-os/infrastructure/acs"
 	"github.com/razatechofficial/mail-os/pkg/pagination"
 	grpctransport "github.com/razatechofficial/mail-os/transport/grpc"
 )
@@ -26,20 +29,38 @@ type EventDispatcher interface {
 	DispatchEvent(context.Context, *v1.DispatchEventRequest) (*v1.DispatchEventResponse, error)
 }
 
+// Workspace decides a console user's permissions in their workspace: ACS,
+// module v2 (acs.Workspace), as the HTTP guard does.
+type Workspace interface {
+	DecideEach(ctx context.Context, tenant, subject string, perms []workspacerole.Permission) ([]bool, error)
+}
+
 // MailService is v1.MailService. Sends and reads are for console users
-// with the matching MailOS permission; services publish events through
-// DispatchEvent, which Events handles.
+// with the matching MailOS permission in ACS; services publish events
+// through DispatchEvent, which Events handles.
 type MailService struct {
 	v1.UnimplementedMailServiceServer
 	Messages *appmsg.Service
 	Tenants  TenantEnsurer
+	// Workspace is ACS's tenant plane; without it every user call is
+	// Unavailable (nothing falls back to roles in the token).
+	Workspace Workspace
+	// Operations is the operation table (zero: access.DefaultOperations).
+	Operations access.Operations
 	// Events handles DispatchEvent; nil answers Unimplemented.
 	Events EventDispatcher
+	// Now is the clock (tests).
+	Now func() time.Time
 }
 
 var _ v1.MailServiceServer = (*MailService)(nil)
 
-// user returns the calling user, refusing services and missing roles.
+// user returns the calling console user once ACS allows perm in their
+// workspace (the token's tid), in the HTTP guard's order: not enabled or
+// not a member NotFound, ACS unable to answer Unavailable, no permission
+// PermissionDenied naming none, then the operation table
+// (Unauthenticated insufficient_user_authentication: gRPC has no RFC 9470
+// challenge), then the tenant is provisioned.
 func (s *MailService) user(ctx context.Context, perm access.Permission) (access.Principal, error) {
 	p, ok := access.FromContext(ctx)
 	switch {
@@ -47,8 +68,30 @@ func (s *MailService) user(ctx context.Context, perm access.Permission) (access.
 		return p, status.Error(codes.Unauthenticated, "missing bearer token")
 	case p.IsService():
 		return p, status.Error(codes.PermissionDenied, "services publish events with DispatchEvent")
-	case !p.Can(perm):
+	case p.Kind != access.KindUser || p.SelfService:
 		return p, status.Error(codes.PermissionDenied, "Your MailOS role does not allow this action")
+	case s.Workspace == nil:
+		return p, status.Error(codes.Unavailable, "the authorization service is unavailable; try again shortly")
+	}
+	got, err := s.Workspace.DecideEach(ctx, p.TenantID, p.Subject, []workspacerole.Permission{workspacerole.Of(perm)})
+	switch {
+	case errors.Is(err, acs.ErrNotEnabled), errors.Is(err, acs.ErrSubjectNotInTenant):
+		return p, status.Error(codes.NotFound, "not found")
+	case err != nil:
+		return p, status.Error(codes.Unavailable, "the authorization service is unavailable; try again shortly")
+	case !got[0]:
+		return p, status.Error(codes.PermissionDenied, "Your MailOS role does not allow this action")
+	}
+	now := time.Now()
+	if s.Now != nil {
+		now = s.Now()
+	}
+	if err := s.Operations.Assure(p, access.ClassOf(perm), now); err != nil {
+		var ae *access.AssuranceError
+		if errors.As(err, &ae) {
+			return p, status.Error(codes.Unauthenticated, "insufficient_user_authentication: "+err.Error())
+		}
+		return p, status.Error(codes.PermissionDenied, err.Error())
 	}
 	if s.Tenants != nil {
 		if err := s.Tenants.Ensure(ctx, p.TenantID); err != nil {

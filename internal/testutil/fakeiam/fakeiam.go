@@ -1,8 +1,9 @@
 // Package fakeiam is a stand-in for IAM in tests: it serves a discovery
 // document and a JWKS, and signs access tokens and message signatures the
 // way IAM does (at+jwt access tokens, mailos-msg+jwt message signatures,
-// PS256 and ES256 keys with kid and alg). It also signs platform tokens
-// (aud mailos-platform, no tenant) and the role attestations of the IAM's
+// PS256 and ES256 keys with kid and alg). It signs the MailOS console's
+// tokens (aud ConsoleAudience, azp ConsoleClient) in tenant context (a tid)
+// and platform context (no tenant), and the role attestations of the IAM's
 // ACS approval key, a key of its own published at
 // /.well-known/acs-approval-jwks.json (contract C5). Tests never depend on
 // a running IAM. The e2e harness runs it as a binary (e2e/cmd/fakeiam).
@@ -150,16 +151,24 @@ func (f *IAM) Sign(key Key, typ string, claims map[string]any) string {
 	return out
 }
 
-// User describes a console user's access token.
+// ConsoleAudience is the console tokens' one audience (MAILOS_CONSOLE_RESOURCE).
+const ConsoleAudience = "mailos-console"
+
+// ConsoleClient is the MailOS console's one OIDC client (MAILOS_CONSOLE_CLIENT_ID).
+const ConsoleClient = "mailos-console-client"
+
+// User describes a user's access token: the console's (the default) or,
+// with ClientID another client, that application's browser user's. It
+// carries no roles: a person's MailOS permissions are ACS's (IAM ADR 0001
+// 2b, T1); a test that needs a roles claim sets it in Extra.
 type User struct {
 	Subject  string // defaults to a new UUID
 	Tenant   string
 	Org      string
-	Roles    []string
 	ACR      string        // defaults to urn:iam:acr:mfa
 	AuthAge  time.Duration // how long ago the user signed in (default 1 minute)
-	Audience any           // defaults to "mailos"
-	ClientID string        // defaults to "mailos-console"
+	Audience any           // defaults to ConsoleAudience for the console, "mailos" for another client
+	ClientID string        // defaults to ConsoleClient
 	JKT      string        // cnf.jkt for a DPoP-bound token
 	Extra    map[string]any
 }
@@ -176,17 +185,20 @@ func (f *IAM) UserToken(u User) string {
 	if u.AuthAge == 0 {
 		u.AuthAge = time.Minute
 	}
+	if u.ClientID == "" {
+		u.ClientID = ConsoleClient
+	}
 	if u.Audience == nil {
 		u.Audience = "mailos"
-	}
-	if u.ClientID == "" {
-		u.ClientID = "mailos-console"
+		if u.ClientID == ConsoleClient {
+			u.Audience = ConsoleAudience
+		}
 	}
 	claims := map[string]any{
-		"iss": f.Issuer, "sub": u.Subject, "aud": u.Audience, "client_id": u.ClientID,
+		"iss": f.Issuer, "sub": u.Subject, "aud": u.Audience, "client_id": u.ClientID, "azp": u.ClientID,
 		"iat": now.Unix(), "exp": now.Add(10 * time.Minute).Unix(), "jti": uuid.NewString(),
 		"auth_time": now.Add(-u.AuthAge).Unix(), "acr": u.ACR, "amr": []string{"pwd", "otp"},
-		"sid": uuid.NewString(), "roles": u.Roles,
+		"sid": uuid.NewString(),
 	}
 	if u.Tenant != "" {
 		claims["tid"] = u.Tenant
@@ -229,26 +241,29 @@ func (f *IAM) MessageSignature(clientID, topic string, value []byte) string {
 	})
 }
 
-// PlatformAudience is the platform API's resource.
-const PlatformAudience = "mailos-platform"
+// OldPlatformAudience and OldPlatformClient are the two-client platform
+// sign-in's audience and client, refused since the console moved to one
+// client (AT-52).
+const (
+	OldPlatformAudience = "mailos-platform"
+	OldPlatformClient   = "mailos-platform-console"
+)
 
-// PlatformConsoleClient is the platform console's OIDC client.
-const PlatformConsoleClient = "mailos-platform-console"
-
-// PlatformUser describes a platform account's access token (contract C2).
+// PlatformUser describes a platform account's console token in platform
+// context (IAM ADR 0001 D8).
 type PlatformUser struct {
 	Subject  string        // defaults to a new UUID
 	ACR      string        // defaults to urn:iam:acr:phishing-resistant
 	AuthAge  time.Duration // default 1 minute
-	ClientID string        // defaults to PlatformConsoleClient
+	ClientID string        // defaults to ConsoleClient
 	Email    string
 	JKT      string // cnf.jkt for a DPoP-bound token
 	// Extra claims override the defaults (a tid, an act, another aud).
 	Extra map[string]any
 }
 
-// PlatformToken signs a platform account's access token: aud
-// mailos-platform, no tid or org_id, no act, no roles.
+// PlatformToken signs a platform account's console token: aud
+// ConsoleAudience, azp the console, no tid or org_id, no act, no roles.
 func (f *IAM) PlatformToken(u PlatformUser) string {
 	now := time.Now()
 	if u.Subject == "" {
@@ -261,12 +276,12 @@ func (f *IAM) PlatformToken(u PlatformUser) string {
 		u.AuthAge = time.Minute
 	}
 	if u.ClientID == "" {
-		u.ClientID = PlatformConsoleClient
+		u.ClientID = ConsoleClient
 	}
 	claims := map[string]any{
 		// The IAM names the client twice: client_id as the console sent
-		// it, azp as the platform application's client (contract C2).
-		"iss": f.Issuer, "sub": u.Subject, "aud": PlatformAudience, "client_id": u.ClientID, "azp": u.ClientID,
+		// it, azp as the Console application's client (ADR 0001 D3).
+		"iss": f.Issuer, "sub": u.Subject, "aud": ConsoleAudience, "client_id": u.ClientID, "azp": u.ClientID,
 		"iat": now.Unix(), "exp": now.Add(10 * time.Minute).Unix(), "jti": uuid.NewString(),
 		"auth_time": now.Add(-u.AuthAge).Unix(), "acr": u.ACR, "amr": []string{"hwk", "user"},
 		"sid": uuid.NewString(), "scope": "openid profile email",

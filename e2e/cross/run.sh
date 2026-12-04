@@ -112,6 +112,26 @@ up() {
   "${DC[@]}" ps
 }
 
+# console_app registers the MailOS Console application on the IAM as a
+# deployment does (iam-init console --product mailos): platform-owned, its
+# product API mailos-console, one oidc_web client, UNFLAGGED. Setup then
+# flags it, sets its platform permission and enables MailOS for the home
+# workspace under four eyes (two platform owners). The result (IDs only,
+# never the secret) goes to /work/mailos-console.json for setup.
+#
+# iam-init would create the application with launch_url = the console's
+# URL, which the IAM refuses unless https (the test console is
+# http://localhost): setup creates the application first through the
+# platform API (no launch URL) and signals it; iam-init then finds it by
+# its slug and adds the product API and the client.
+console_app() {
+  "${DC[@]}" exec -T iam bash -c 'set -a; . /secrets/env/iam.env; set +a
+    export MAILOS_CONSOLE_URL=http://localhost:27685 MAILOS_CONSOLE_CLIENT_SECRET="$(cat /secrets/iam/mailos-console.secret)"
+    /work/bin/init console --product mailos --json > /work/mailos-console.out && sed -n "/^{\$/,/^}\$/p" /work/mailos-console.out > /work/mailos-console.json'
+  cp "$CROSS_HOME/work/iam/mailos-console.json" "$CROSS_HOME/work/state/mailos-console.json"
+  echo "MailOS Console application registered (unflagged)"
+}
+
 pw() { # Playwright in the pw service: run.sh's project, then a JSON report
   local project=$1
   "${DCA[@]}" run --rm --no-deps -e PLAYWRIGHT_JSON_OUTPUT_NAME="/work/results/$project.json" pw \
@@ -120,8 +140,17 @@ pw() { # Playwright in the pw service: run.sh's project, then a JSON report
 
 test_() {
   "${DCA[@]}" up -d --wait --wait-timeout 300 iam-lenient
-  local status=0
-  pw iam-setup || status=$?
+  local status=0 marker="$CROSS_HOME/work/state/console-app.created" i
+  rm -f "$marker" "$CROSS_HOME/work/state/mailos-console.json"
+  pw iam-setup &
+  local setup=$!
+  for i in $(seq 1 900); do
+    [ -f "$marker" ] && break
+    kill -0 "$setup" 2>/dev/null || break
+    sleep 1
+  done
+  [ -f "$marker" ] && console_app
+  wait "$setup" || status=$?
   "${DCA[@]}" stop iam-lenient >/dev/null
   "${DCA[@]}" rm -f iam-lenient >/dev/null
   [ "$status" = 0 ] || { echo "setup failed" >&2; return "$status"; }

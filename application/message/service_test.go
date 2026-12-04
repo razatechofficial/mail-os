@@ -67,8 +67,7 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func userCtx() context.Context {
-	return access.WithPrincipal(context.Background(), access.Principal{Kind: access.KindUser, Subject: "user-1", TenantID: tenant,
-		Roles: []access.Role{access.RoleOperator}})
+	return access.WithPrincipal(context.Background(), access.Principal{Kind: access.KindUser, Subject: "user-1", TenantID: tenant})
 }
 
 func direct() SendInput {

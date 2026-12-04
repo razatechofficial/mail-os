@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mailos
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    # ACS's app gateway admits the namespaces with this label.
+    acs/client: "true"
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"

@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/razatechofficial/mail-os/infrastructure/acs"
 	"github.com/razatechofficial/mail-os/internal/testutil/fakeacs"
@@ -86,7 +90,7 @@ func TestErrors(t *testing.T) {
 	f, c := newClient(t)
 	ctx := context.Background()
 	_, err := c.Check(ctx, "6f1c3c3e-6a38-4a8f-9a59-2b9d3b6a8a10", platform, "view_overview", acs.User(alice))
-	if acs.Reason(err) != "TENANT_NOT_BOUND" || errors.Is(err, acs.ErrUnavailable) {
+	if acs.Reason(err) != "TENANT_MISMATCH" || errors.Is(err, acs.ErrUnavailable) {
 		t.Fatalf("tenant scope: %v", err)
 	}
 	_, err = c.Write(ctx, acs.PlatformTenant, []acs.Update{acs.Touch(platform, "platform_owner", acs.User(alice), time.Time{})}, "")
@@ -193,5 +197,82 @@ func TestBearerSent(t *testing.T) {
 	f.Authenticate = func(context.Context, string) error { return errors.New("bad token") }
 	if _, err := c.Check(context.Background(), acs.PlatformTenant, platform, "view_overview", acs.User(alice)); !errors.Is(err, acs.ErrUnavailable) {
 		t.Fatalf("MailOS's credential refused: %v", err)
+	}
+}
+
+// The IAM's token endpoint down (or refusing MailOS) before any call
+// reaches ACS is ErrUnavailable, never a refusal: callers answer 503 and
+// fail closed (MailOS readiness §4.7). Nothing reaches ACS.
+func TestTokenEndpointDownIsUnavailable(t *testing.T) {
+	f, _ := fakeacs.Dial(t)
+	lis := bufconn.Listen(1 << 20)
+	s := grpc.NewServer()
+	f.Register(s)
+	go func() { _ = s.Serve(lis) }()
+	t.Cleanup(s.Stop)
+	dialer := grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) })
+
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer failing.Close()
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	for name, url := range map[string]string{"503": failing.URL, "unreachable": closed.URL} {
+		c, err := acs.Dial(acs.Config{Endpoint: "127.0.0.1:9", TokenURL: url, ClientID: "mailos", Insecure: true, Timeout: time.Second}, dialer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const tid = "6f1c3c3e-6a38-4a8f-9a59-2b9d3b6a8a10"
+		_, err = c.Check(context.Background(), tid, acs.Object{Type: "mailos/workspace", ID: tid}, "access", acs.User(alice))
+		if !errors.Is(err, acs.ErrUnavailable) || acs.Reason(err) != "" || errors.Is(err, acs.ErrNotBound) {
+			t.Errorf("%s: check: %v", name, err)
+		}
+		_, err = c.CheckEach(context.Background(), acs.PlatformTenant, platform, []string{"view_overview"}, acs.User(alice))
+		if !errors.Is(err, acs.ErrUnavailable) {
+			t.Errorf("%s: bulk: %v", name, err)
+		}
+		_, err = c.Write(context.Background(), tid, []acs.Update{acs.Delete(acs.Object{Type: "mailos/workspace", ID: tid}, "admin", acs.User(alice))}, "")
+		if !errors.Is(err, acs.ErrUnavailable) {
+			t.Errorf("%s: write: %v", name, err)
+		}
+		_ = c.Close()
+	}
+	if calls := f.Calls(); len(calls) != 0 {
+		t.Fatalf("calls reached ACS without a token: %v", calls)
+	}
+}
+
+// A tenant scope's refusals are typed: not bound and a subject outside
+// the tenant, each matched by errors.Is and neither an outage.
+func TestTenantRefusalsAreTyped(t *testing.T) {
+	f, c := newClient(t)
+	ctx := context.Background()
+	const tid = "6f1c3c3e-6a38-4a8f-9a59-2b9d3b6a8a10"
+	ws := acs.Object{Type: "mailos/workspace", ID: tid}
+	_, err := c.Check(ctx, tid, ws, "access", acs.User(alice))
+	if !errors.Is(err, acs.ErrNotBound) || errors.Is(err, acs.ErrSubjectNotInTenant) || errors.Is(err, acs.ErrUnavailable) {
+		t.Fatalf("not bound: %v", err)
+	}
+	f.Bind(tid)
+	_, err = c.Check(ctx, tid, ws, "access", acs.User(alice))
+	if !errors.Is(err, acs.ErrSubjectNotInTenant) || errors.Is(err, acs.ErrNotBound) {
+		t.Fatalf("not a member: %v", err)
+	}
+	_, err = c.CheckEach(ctx, tid, ws, []string{"enabled", "access"}, acs.User(alice))
+	if !errors.Is(err, acs.ErrSubjectNotInTenant) {
+		t.Fatalf("not a member, bulk: %v", err)
+	}
+	_, err = c.Write(ctx, tid, []acs.Update{acs.Touch(ws, "operator", acs.TeamMembers("t1"), time.Time{})}, "")
+	if !errors.Is(err, acs.ErrSubjectNotInTenant) {
+		t.Fatalf("another tenant's team: %v", err)
+	}
+	f.AddMember(tid, alice, fakeacs.Member)
+	if ok, err := c.Check(ctx, tid, ws, "access", acs.User(alice)); err != nil || ok {
+		t.Fatalf("member, no role, not enabled: %v %v", ok, err)
+	}
+	_, err = c.Write(ctx, acs.PlatformTenant, []acs.Update{acs.Touch(platform, "platform_owner", acs.User(alice), time.Time{})}, "")
+	if errors.Is(err, acs.ErrNotBound) || errors.Is(err, acs.ErrSubjectNotInTenant) || acs.Reason(err) != "EXPIRY_REQUIRED" {
+		t.Fatalf("another refusal matched a typed one: %v", err)
 	}
 }

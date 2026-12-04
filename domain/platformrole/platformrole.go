@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/razatechofficial/mail-os/domain/access"
 )
 
 // Role is a MailOS platform role (an ACS relation on mailos/platform:global).
@@ -90,6 +92,10 @@ type Permission string
 
 // Permissions (contract C4).
 const (
+	// Operate is the platform context's entry gate (IAM ADR 0001 D12 step
+	// 4, DEC-22: operate = view_overview): without it every platform route
+	// answers 404, before its own permission is asked.
+	Operate          Permission = "operate"
 	ViewOverview     Permission = "view_overview"
 	ViewTenants      Permission = "view_tenants"
 	ManageTenants    Permission = "manage_tenants"
@@ -114,6 +120,7 @@ var Permissions = []struct {
 	Permission Permission
 	Roles      []Role
 }{
+	{Operate, Roles},
 	{ViewOverview, Roles},
 	{ViewTenants, []Role{Owner, Operator, AbuseAnalyst, Support, Auditor}},
 	{ManageTenants, []Role{Operator}},
@@ -153,4 +160,37 @@ func Grants(roles []Role, perm Permission) bool {
 		}
 	}
 	return false
+}
+
+// operations maps each platform permission, the operation a route
+// performs, to its class in the operation table (IAM ADR 0001 D9, OD-8,
+// MX2; access.Operations holds each class's acr and max_age): views read
+// (phishing-resistant within the 8-hour platform session), changes write
+// (within 15 minutes); key management and template publishing are
+// sensitive (urn:iam:acr:aal3 within 5 minutes, fail closed).
+var operations = map[Permission]access.Class{
+	Operate:          access.ClassPlatformRead,
+	ViewOverview:     access.ClassPlatformRead,
+	ViewTenants:      access.ClassPlatformRead,
+	ViewConnectors:   access.ClassPlatformRead,
+	ViewTemplates:    access.ClassPlatformRead,
+	ViewConfig:       access.ClassPlatformRead,
+	ViewAudit:        access.ClassPlatformRead,
+	ManageTenants:    access.ClassPlatformWrite,
+	StopSend:         access.ClassPlatformWrite,
+	EditTemplates:    access.ClassPlatformWrite,
+	ProposeConfig:    access.ClassPlatformWrite,
+	ApproveConfig:    access.ClassPlatformWrite,
+	VerifyAudit:      access.ClassPlatformWrite,
+	ExportAudit:      access.ClassPlatformWrite,
+	PublishTemplates: access.ClassPlatformSensitive,
+	ManageKeys:       access.ClassPlatformSensitive,
+}
+
+// ClassOf is the class, in access's operation table, of the operation
+// perm guards; false for a permission outside the table, which is never
+// served.
+func ClassOf(perm Permission) (access.Class, bool) {
+	cl, ok := operations[perm]
+	return cl, ok
 }

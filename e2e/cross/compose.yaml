@@ -317,9 +317,10 @@ services:
       start_period: 300s
     mem_limit: 2g
 
-  # The one MailOS console: the workspace sign-in (the tenant oidc_web
-  # client) and the platform administrator sign-in (the platform_web
-  # client) on one origin (/work/mc.env from setup).
+  # The one MailOS console: one sign-in, the MailOS Console application's
+  # one flagged oidc_web client, for workspace members and platform
+  # accounts (IAM ADR 0001 D2); /work/mc.env from setup holds its
+  # MAILOS_CONSOLE_CLIENT_ID, _SECRET and _RESOURCE.
   mc:
     cpus: ${CROSS_CPUS:-2}
     <<: *node
@@ -331,7 +332,7 @@ services:
       HOME: /tmp/home
       NODE_ENV: production
       NEXT_TELEMETRY_DISABLED: "1"
-      APP_URL: http://localhost:27685
+      MAILOS_CONSOLE_URL: http://localhost:27685
       IAM_ISSUER: http://127.0.0.1:27680
       OAUTH_SCOPES: openid profile email offline_access
       MAILOS_API_URL: http://127.0.0.1:27681

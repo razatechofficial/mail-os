@@ -183,18 +183,18 @@ func TestResolveBrowser(t *testing.T) {
 	ctx := context.Background()
 	server := e.create(t, serverInput())
 	spa := e.create(t, spaInput())
-	user := access.Principal{Kind: access.KindUser, Subject: "u1", TenantID: tenantA, Roles: []access.Role{access.RoleAdmin},
+	user := access.Principal{Kind: access.KindUser, Subject: "u1", TenantID: tenantA,
 		Scopes: []string{"openid", domain.SelfSendScope}}
 
 	console := user
 	console.ClientID = "mailos-console"
-	if _, p, ok, err := e.svc.ResolveBrowser(ctx, console); ok || err != nil || len(p.Roles) != 1 {
+	if _, p, ok, err := e.svc.ResolveBrowser(ctx, console); ok || err != nil || p.SelfService {
 		t.Fatalf("console user: ok=%v err=%v", ok, err)
 	}
 	u := user
 	u.ClientID = spa.ClientID
 	_, p, ok, err := e.svc.ResolveBrowser(ctx, u)
-	if !ok || err != nil || !p.SelfService || len(p.Roles) != 0 || p.ApplicationID != spa.ID || p.Can(access.PermTemplatesEdit) {
+	if !ok || err != nil || !p.SelfService || p.ApplicationID != spa.ID || p.Can(access.PermTemplatesEdit) {
 		t.Fatalf("spa user keeps more than self-send: %+v ok=%v err=%v", p, ok, err)
 	}
 	u.Scopes = []string{"openid"}

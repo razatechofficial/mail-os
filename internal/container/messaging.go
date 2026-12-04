@@ -202,7 +202,10 @@ func (c *Container) buildMessaging(ctx context.Context) error {
 		handler.NewAnalyticsHandler(stats),
 	)
 	c.GRPCServices = append(c.GRPCServices, func(s *grpclib.Server) {
-		ms := &grpchandler.MailService{Messages: c.Messages, Tenants: c.Tenants}
+		ms := &grpchandler.MailService{Messages: c.Messages, Tenants: c.Tenants, Operations: c.Guard.Operations}
+		if c.Workspace != nil {
+			ms.Workspace = c.Workspace
+		}
 		if c.GRPCEvents != nil { // set by buildEvents, which runs later
 			ms.Events = c.GRPCEvents
 		}

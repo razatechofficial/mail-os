@@ -29,9 +29,10 @@ GRPC_PORT="${MAILOS_E2E_GRPC_PORT:-18181}"
 IAM_PORT="${MAILOS_E2E_IAM_PORT:-18190}"
 METRICS_PORT="${MAILOS_E2E_METRICS_PORT:-18182}"
 ACS_PORT="${MAILOS_E2E_ACS_PORT:-18184}"
+ACS_CONTROL_PORT="${MAILOS_E2E_ACS_CONTROL_PORT:-18185}"
 WORKER_METRICS_PORT="${MAILOS_E2E_WORKER_METRICS_PORT:-18183}"
-# The one MailOS console (workspace and platform sign-in) its Playwright
-# suite runs; both OIDC clients redirect to it, on their own callback paths.
+# The one MailOS console its Playwright suite runs: one OIDC client for
+# workspace members and platform accounts (IAM ADR 0001 D2).
 CONSOLE_ORIGIN="${MAILOS_E2E_CONSOLE_ORIGIN:-http://localhost:3200}"
 PKGS="${MAILOS_E2E_PKGS:-./e2e/...}"
 BASE_URL="http://127.0.0.1:${HTTP_PORT}"
@@ -39,13 +40,18 @@ IAM_URL="http://127.0.0.1:${IAM_PORT}"
 # The service client IAM calls MailOS as (contract §1), seeded as the
 # system application of a tenant of its own (keys/iam-tenant).
 IAM_SERVICE_CLIENT="mailos-iam"
-# The console's OIDC client at the fake IAM (its Playwright suite signs in through it).
-OIDC_CLIENT="mailos-console"
-# The platform console's OIDC client (platform_web: platform accounts only,
-# resource mailos-platform, platform tokens).
-PLATFORM_OIDC_CLIENT="mailos-platform-console"
+# The console's one OIDC client at the fake IAM (its Playwright suite signs
+# in through it), MailOS's MAILOS_CONSOLE_CLIENT_ID; its tokens' one
+# audience is MAILOS_CONSOLE_RESOURCE (the fake IAM's fakeiam.ConsoleClient
+# and fakeiam.ConsoleAudience, which the harness's tokens carry too).
+OIDC_CLIENT="mailos-console-client"
+CONSOLE_RESOURCE="mailos-console"
 # MailOS's client at ACS (client-credentials tokens for api://acs).
 ACS_CLIENT="mailos-acs"
+# The MailOS Console application the IAM keys MailOS's enablement on
+# (product_enablement:<tenant>_<it>): the tenant plane is decided in the
+# fake ACS, where the fake IAM binds, enables and adds each token's person.
+CONSOLE_APPLICATION="c0a5f1e2-7d3b-4e8a-8c19-5b6a7d8e9f01"
 # How long to wait for each process to answer (a fresh binary can start slowly).
 READY_SECONDS="${MAILOS_E2E_READY_SECONDS:-60}"
 
@@ -69,7 +75,6 @@ keys() {
   [ -f "$k/hooks.token" ] || secret 36 > "$k/hooks.token"
   [ -f "$k/iam-mint.token" ] || secret 36 > "$k/iam-mint.token"
   [ -f "$k/oidc-client.secret" ] || secret 36 > "$k/oidc-client.secret"
-  [ -f "$k/platform-oidc-client.secret" ] || secret 36 > "$k/platform-oidc-client.secret"
   chmod 600 "$k"/*
 }
 
@@ -80,7 +85,8 @@ write_env() {
   local k="$WORK/keys"
   # IAM's tenant is new on every up, as each package's tenant is new on
   # every run: the flows that play IAM publish topic templates into it.
-  uuidgen | tr 'A-Z' 'a-z' > "$k/iam-tenant"
+  # The Go image (CI's golang:*-bookworm) has no uuidgen: the kernel's.
+  { command -v uuidgen >/dev/null && uuidgen || cat /proc/sys/kernel/random/uuid; } | tr 'A-Z' 'a-z' > "$k/iam-tenant"
   cat > "$WORK/server.env" <<EOF
 APP_ENV=e2e
 CONFIG_DIR=$WORK/no-config
@@ -101,7 +107,8 @@ REDIS_HOST=$REDIS_HOST
 REDIS_PORT=$REDIS_PORT
 IAM_ISSUER=$IAM_URL
 IAM_AUDIENCE=mailos
-IAM_CONSOLE_AUDIENCES=mailos-console
+MAILOS_CONSOLE_CLIENT_ID=$OIDC_CLIENT
+MAILOS_CONSOLE_RESOURCE=$CONSOLE_RESOURCE
 IAM_JWKS_CACHE_TTL=1m
 IAM_SERVICE_CLIENT_ID=$IAM_SERVICE_CLIENT
 IAM_SERVICE_TENANT_ID=$(cat "$k/iam-tenant")
@@ -110,7 +117,7 @@ ACS_ENDPOINT=127.0.0.1:$ACS_PORT
 ACS_CLIENT_ID=$ACS_CLIENT
 ACS_TOKEN_URL=$IAM_URL/oauth/token
 ACS_INSECURE=true
-PLATFORM_CLIENT_IDS=$PLATFORM_OIDC_CLIENT
+MAILOS_CONSOLE_APPLICATION_ID=$CONSOLE_APPLICATION
 KEY_MANAGER_MASTER_KEY=$(cat "$k/master.key")
 CORS_ORIGINS=$CONSOLE_ORIGIN
 FEATURE_PUBSUB_INGEST=false
@@ -173,13 +180,12 @@ up() {
   start fakeiam "$WORK/bin/fakeiam" -addr "127.0.0.1:$IAM_PORT" -mint-token-file "$WORK/keys/iam-mint.token" \
     -oidc-client-id "$OIDC_CLIENT" -oidc-client-secret-file "$WORK/keys/oidc-client.secret" \
     -oidc-redirect-uris "$CONSOLE_ORIGIN/api/auth/callback" -oidc-post-logout-uris "$CONSOLE_ORIGIN/" \
-    -platform-oidc-client-id "$PLATFORM_OIDC_CLIENT" -platform-oidc-client-secret-file "$WORK/keys/platform-oidc-client.secret" \
-    -platform-oidc-redirect-uris "$CONSOLE_ORIGIN/api/auth/platform/callback" -platform-oidc-post-logout-uris "$CONSOLE_ORIGIN/" \
-    -acs-client-id "$ACS_CLIENT" -mailos-url "$BASE_URL"
+    -acs-client-id "$ACS_CLIENT" -mailos-url "$BASE_URL" \
+    -acs-control "http://127.0.0.1:$ACS_CONTROL_PORT" -console-application-id "$CONSOLE_APPLICATION"
   wait_http "fake IAM" "$IAM_URL/.well-known/openid-configuration" "$WORK/fakeiam.pid" "$WORK/fakeiam.log"
 
   echo "e2e: starting the fake ACS on 127.0.0.1:$ACS_PORT"
-  start fakeacs "$WORK/bin/fakeacs" -addr "127.0.0.1:$ACS_PORT" -iam-issuer "$IAM_URL"
+  start fakeacs "$WORK/bin/fakeacs" -addr "127.0.0.1:$ACS_PORT" -iam-issuer "$IAM_URL" -control-addr "127.0.0.1:$ACS_CONTROL_PORT"
   wait_tcp "fake ACS" "$ACS_PORT" "$WORK/fakeacs.pid" "$WORK/fakeacs.log"
 
   load_env
@@ -207,9 +213,10 @@ print_env() {
   echo "MAILOS_E2E_IAM_TENANT=$(cat "$WORK/keys/iam-tenant")"
   echo "MAILOS_E2E_OIDC_CLIENT_ID=$OIDC_CLIENT"
   echo "MAILOS_E2E_OIDC_CLIENT_SECRET=$(cat "$WORK/keys/oidc-client.secret")"
-  echo "MAILOS_E2E_PLATFORM_OIDC_CLIENT_ID=$PLATFORM_OIDC_CLIENT"
-  echo "MAILOS_E2E_PLATFORM_OIDC_CLIENT_SECRET=$(cat "$WORK/keys/platform-oidc-client.secret")"
+  echo "MAILOS_E2E_OIDC_RESOURCE=$CONSOLE_RESOURCE"
   echo "MAILOS_E2E_ACS_ADDR=127.0.0.1:$ACS_PORT"
+  echo "MAILOS_E2E_ACS_CONTROL=http://127.0.0.1:$ACS_CONTROL_PORT"
+  echo "MAILOS_E2E_CONSOLE_APPLICATION_ID=$CONSOLE_APPLICATION"
   # The secrets canary reads the stores and logs directly.
   echo "MAILOS_E2E_PG_DSN=postgres://$PG_USER:$PG_PASSWORD@$PG_HOST:$PG_PORT/$PG_DB?sslmode=disable"
   echo "MAILOS_E2E_REDIS_ADDR=$REDIS_HOST:$REDIS_PORT"

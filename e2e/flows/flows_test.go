@@ -71,7 +71,7 @@ func TestEventRendersPublishedTemplateAndMasksOTP(t *testing.T) {
 	viewer, _ := fx.NewUser(t, harness.RoleViewer)
 	viewer.ExpectError(t, http.StatusForbidden, "FORBIDDEN", http.MethodGet, "/api/v1/messages/"+msgID+"/body", nil)
 	stale := fx.As(t, harness.User{Roles: []string{harness.RoleOperator}, AuthAge: 10 * time.Minute})
-	r := stale.ExpectError(t, http.StatusForbidden, "STEP_UP_REQUIRED", http.MethodGet, "/api/v1/messages/"+msgID+"/body", nil)
+	r := stale.ExpectError(t, http.StatusUnauthorized, "INSUFFICIENT_USER_AUTHENTICATION", http.MethodGet, "/api/v1/messages/"+msgID+"/body", nil)
 	if !strings.Contains(r.Header.Get("WWW-Authenticate"), `error="insufficient_user_authentication"`) {
 		t.Fatalf("no RFC 9470 challenge: %q", r.Header.Get("WWW-Authenticate"))
 	}

@@ -176,7 +176,7 @@
                   "BAD_REQUEST",
                   "UNAUTHORIZED",
                   "FORBIDDEN",
-                  "STEP_UP_REQUIRED",
+                  "INSUFFICIENT_USER_AUTHENTICATION",
                   "FOUR_EYES_REQUIRED",
                   "NOT_FOUND",
                   "CONFLICT",
@@ -1163,20 +1163,20 @@
     "securitySchemes": {
       "bearer": {
         "bearerFormat": "JWT",
-        "description": "IAM access token (aud mailos or the console client).",
+        "description": "IAM access token: a service's or an application's browser user's (aud mailos), or the MailOS console's in a workspace's context (aud exactly mailos-console, azp the console's one client, a tid). The console's token without a tid gets 404 here.",
         "scheme": "bearer",
         "type": "http"
       },
       "platformBearer": {
         "bearerFormat": "JWT",
-        "description": "IAM access token of a platform account for the platform API: aud exactly mailos-platform, no tid, org_id or act (Bearer, or DPoP when the token carries cnf.jkt). Refused on /api/v1, as every /api/v1 token is refused here.",
+        "description": "The MailOS console's token in platform context: aud exactly mailos-console, azp the console's one client, no tid, org_id or act (Bearer, or DPoP when the token carries cnf.jkt). The same client's token with a tid gets 404 here, every other token 401. Each route answers 404 without mailos/platform#operate, 403 without its permission, then 401 insufficient_user_authentication (RFC 9470) when the sign-in is weaker or older than its operation class allows (reads: phishing-resistant within 8 h; writes: within 15 min; key management and publishing: urn:iam:acr:aal3 within 5 min).",
         "scheme": "bearer",
         "type": "http"
       }
     }
   },
   "info": {
-    "description": "Transactional email for IAM and the MailOS console. Every /api/v1 operation needs an IAM access token (Bearer, or DPoP for sender-constrained tokens). Console users need a MailOS role (mailos_admin, mailos_template_editor, mailos_template_publisher, mailos_operator, mailos_auditor, mailos_viewer); sensitive operations need a sign-in no older than 5 minutes with a second factor and answer 403 STEP_UP_REQUIRED with an RFC 9470 WWW-Authenticate challenge otherwise. The platform API (/api/platform/v1) takes only platform tokens (aud mailos-platform, no tenant); each of its routes is guarded by a permission of the MailOS ACS module, checked in ACS on every request: 403 FORBIDDEN without an active platform role, 503 when ACS cannot answer.",
+    "description": "Transactional email for IAM and the MailOS console. Every /api/v1 operation needs an IAM access token (Bearer, or DPoP for sender-constrained tokens). A console user's permissions are decided in ACS on every request (mailos/workspace:<tid>, tid always the token's; the token's roles are never read): 404 when MailOS is not enabled for the workspace or the person is not its member, 403 naming no permission without a MailOS role (admin, template_editor, template_publisher, operator, auditor, viewer) that allows the action, 503 with Retry-After when ACS cannot answer; services and browser applications are the application registry's. each operation has a class in the operation table (tenant read, write, sensitive): sensitive operations need a sign-in no older than 5 minutes with a second factor (acr ranked password < mfa < phishing-resistant < urn:iam:acr:aal3; other values rank 0), and a permitted caller who falls short gets 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 WWW-Authenticate challenge (acr_values, max_age); a caller without the permission gets 403 and no challenge; a delegated token on a sensitive operation gets 403. The console's one token (aud exactly mailos-console, azp its client) carries a tid on /api/v1; without one it gets 404 here. The platform API (/api/platform/v1) takes only the console's token in platform context (no tenant); each of its routes is guarded by the entry gate mailos/platform#operate (404 without an active platform role) and a permission of the MailOS ACS module (403 FORBIDDEN without it), both checked in ACS on every request (503 when ACS cannot answer), then by its operation class's sign-in (401 insufficient_user_authentication).",
     "title": "MailOS API",
     "version": "2.0.0"
   },
@@ -1205,7 +1205,7 @@
     },
     "/api/v1/analytics/audit-logs/export": {
       "get": {
-        "description": "Up to 10,000 events; audited as audit_log.exported. Permission: `audit:export`. Needs step-up (a sign-in with a second factor within 5 minutes); otherwise 403 STEP_UP_REQUIRED with an RFC 9470 WWW-Authenticate challenge.",
+        "description": "Up to 10,000 events; audited as audit_log.exported. Permission: `audit:export`. Tenant-sensitive: a sign-in with a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 WWW-Authenticate challenge.",
         "operationId": "get_analytics_audit_logs_export",
         "responses": {
           "default": {
@@ -1952,7 +1952,7 @@
     },
     "/api/v1/me": {
       "get": {
-        "description": "The token's subject, tenant, MailOS roles and the permissions they grant. Permission: `templates:read`.",
+        "description": "The token's subject and tenant, the caller's capabilities in the workspace (mailos/workspace permissions ACS answers now, e.g. templates_read, manage_roles) and the relations (workspace roles) they amount to, for the console to reflect; the token's roles are never read. 404 when MailOS is not enabled for the workspace, 503 when ACS cannot answer. Permission: `templates:read`, or `roles:manage` for a workspace administrator without a MailOS role.",
         "operationId": "get_me",
         "responses": {
           "default": {
@@ -2117,7 +2117,7 @@
           "messages"
         ],
         "x-permission": "messages:read_body",
-        "description": "Returns {html_body, text_body} with secret variables masked. Every read is audited (message.body_viewed). 404 once the body passed retention. Permission: `messages:read_body`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "Returns {html_body, text_body} with secret variables masked. Every read is audited (message.body_viewed). 404 once the body passed retention. Permission: `messages:read_body`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "x-step-up": true
       }
     },
@@ -2288,7 +2288,7 @@
           "providers"
         ],
         "x-permission": "providers:manage",
-        "description": "Body: name, type, settings (the type's non-secret fields from GET /providers/schema), credentials (its secret fields), priority, weight, daily_limit, is_active. Credentials are sealed with the provider key and audited as [REDACTED]; secrets the settings do not use are dropped. 422 details name settings.<key> or credentials.<key>. Permission: `providers:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "Body: name, type, settings (the type's non-secret fields from GET /providers/schema), credentials (its secret fields), priority, weight, daily_limit, is_active. Credentials are sealed with the provider key and audited as [REDACTED]; secrets the settings do not use are dropped. 422 details name settings.<key> or credentials.<key>. Permission: `providers:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "x-step-up": true
       }
     },
@@ -2332,7 +2332,7 @@
         ],
         "x-permission": "providers:manage",
         "x-step-up": true,
-        "description": "Body: type, settings, credentials and, when editing, id (the stored secrets fill blank ones of the same type). Validates like a save, then connects and authenticates without sending mail, and returns a diagnosis: ok, steps, the failed step, error_class, detail, hint and warnings. A failed test is 200 with ok false. Audited; not kept on a provider. Permission: `providers:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge)."
+        "description": "Body: type, settings, credentials and, when editing, id (the stored secrets fill blank ones of the same type). Validates like a save, then connects and authenticates without sending mail, and returns a diagnosis: ok, steps, the failed step, error_class, detail, hint and warnings. A failed test is 200 with ok false. Audited; not kept on a provider. Permission: `providers:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge."
       }
     },
     "/api/v1/providers/{id}": {
@@ -2363,7 +2363,7 @@
           "providers"
         ],
         "x-permission": "providers:manage",
-        "description": "Permission: `providers:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "Permission: `providers:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "x-step-up": true
       },
       "get": {
@@ -2422,7 +2422,7 @@
           "providers"
         ],
         "x-permission": "providers:manage",
-        "description": "Settings replace the stored ones; an omitted or empty credential keeps the stored secret. The type cannot change (422 on type). Audited with before and after; secrets redacted. Permission: `providers:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "Settings replace the stored ones; an omitted or empty credential keeps the stored secret. The type cannot change (422 on type). Audited with before and after; secrets redacted. Permission: `providers:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "x-step-up": true
       }
     },
@@ -2525,7 +2525,7 @@
           "sending-domains"
         ],
         "x-permission": "domains:manage",
-        "description": "Generates an RSA-2048 DKIM key, sealed with the dkim key. Permission: `domains:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "Generates an RSA-2048 DKIM key, sealed with the dkim key. Permission: `domains:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "x-step-up": true
       }
     },
@@ -2557,7 +2557,7 @@
           "sending-domains"
         ],
         "x-permission": "domains:manage",
-        "description": "Permission: `domains:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "Permission: `domains:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "x-step-up": true
       },
       "get": {
@@ -2618,7 +2618,7 @@
           "sending-domains"
         ],
         "x-permission": "domains:manage",
-        "description": "Looks up DKIM, SPF and DMARC TXT records. Permission: `domains:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "Looks up DKIM, SPF and DMARC TXT records. Permission: `domains:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "x-step-up": true
       }
     },
@@ -3221,7 +3221,7 @@
     },
     "/api/v1/templates/{id}/publish": {
       "post": {
-        "description": "Body {locale, revision}. Creates an immutable version, active for its locale only. 403 FOUR_EYES_REQUIRED when the tenant requires four-eyes and the publisher last edited the draft. Permission: `templates:publish`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "Body {locale, revision}. Creates an immutable version, active for its locale only. 403 FOUR_EYES_REQUIRED when the tenant requires four-eyes and the publisher last edited the draft. Permission: `templates:publish`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "operationId": "post_templates_id_publish",
         "parameters": [
           {
@@ -3430,7 +3430,7 @@
         "x-permission": "settings:read"
       },
       "put": {
-        "description": "Audited with before and after. Permission: `settings:manage`. Needs step-up (a sign-in with a second factor within 5 minutes); otherwise 403 STEP_UP_REQUIRED with an RFC 9470 WWW-Authenticate challenge.",
+        "description": "Body {four_eyes_publish, four_eyes_roles (omitted: unchanged), message_retention_days}. four_eyes_roles has a second administrator approve every MailOS role change. Audited with before and after. Permission: `settings:manage`. Tenant-sensitive: a sign-in with a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 WWW-Authenticate challenge.",
         "operationId": "put_tenant_settings",
         "responses": {
           "default": {
@@ -3487,7 +3487,7 @@
           "webhooks"
         ],
         "x-permission": "webhooks:manage",
-        "description": "HTTPS only. Optional application_id limits the endpoint to that application's messages; without it, it receives every message of the tenant. Deliveries are signed the Standard Webhooks way (webhook-id, webhook-timestamp, webhook-signature v1 HMAC-SHA256; whsec_ secrets). The signing secret is sealed; a generated one is returned once. Permission: `webhooks:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "HTTPS only. Optional application_id limits the endpoint to that application's messages; without it, it receives every message of the tenant. Deliveries are signed the Standard Webhooks way (webhook-id, webhook-timestamp, webhook-signature v1 HMAC-SHA256; whsec_ secrets). The signing secret is sealed; a generated one is returned once. Permission: `webhooks:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "x-step-up": true
       }
     },
@@ -3519,7 +3519,7 @@
           "webhooks"
         ],
         "x-permission": "webhooks:manage",
-        "description": "Permission: `webhooks:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "Permission: `webhooks:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "x-step-up": true
       },
       "get": {
@@ -3578,7 +3578,7 @@
           "webhooks"
         ],
         "x-permission": "webhooks:manage",
-        "description": "Permission: `webhooks:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "Permission: `webhooks:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "x-step-up": true
       }
     },
@@ -3614,7 +3614,7 @@
           }
         ],
         "x-permission": "applications:manage",
-        "description": "Binds an IAM client (registered in IAM by the application's owner; MailOS issues no secret or key) to the tenant. Senders must be on the tenant's verified sending domains. A client is one application across all tenants (409). Audited as application.created. Permission: `applications:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "Binds an IAM client (registered in IAM by the application's owner; MailOS issues no secret or key) to the tenant. Senders must be on the tenant's verified sending domains. A client is one application across all tenants (409). Audited as application.created. Permission: `applications:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "responses": {
           "default": {
             "$ref": "#/components/responses/Error"
@@ -3695,7 +3695,7 @@
           }
         ],
         "x-permission": "applications:manage",
-        "description": "Every editable field. A system application (seeded from configuration) is refused with 403. Audited with before and after. Permission: `applications:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "Every editable field. A system application (seeded from configuration) is refused with 403. Audited with before and after. Permission: `applications:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "responses": {
           "default": {
             "$ref": "#/components/responses/Error"
@@ -3745,7 +3745,7 @@
           }
         ],
         "x-permission": "applications:manage",
-        "description": "Its client is refused from then on; its messages keep the application id. A system application cannot be deleted. Permission: `applications:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "Its client is refused from then on; its messages keep the application id. A system application cannot be deleted. Permission: `applications:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "responses": {
           "default": {
             "$ref": "#/components/responses/Error"
@@ -3777,7 +3777,7 @@
           }
         ],
         "x-permission": "applications:manage",
-        "description": "Body {reason}. Every call of the application is refused at once (audited reason application_suspended). Works on a system application too. Permission: `applications:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "Body {reason}. Every call of the application is refused at once (audited reason application_suspended). Works on a system application too. Permission: `applications:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "responses": {
           "default": {
             "$ref": "#/components/responses/Error"
@@ -3819,7 +3819,7 @@
           }
         ],
         "x-permission": "applications:manage",
-        "description": "Lifts a suspension. Permission: `applications:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "Lifts a suspension. Permission: `applications:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "responses": {
           "default": {
             "$ref": "#/components/responses/Error"
@@ -3982,7 +3982,7 @@
           }
         ],
         "x-permission": "applications:manage",
-        "description": "Body {description}. Generates a username and password for a server application opted in to SMTP credentials (smtp_password_auth; 409 otherwise); at most 2 are active (409). The password is in this response only. Audited smtp_credential.created. Permission: `applications:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "Body {description}. Generates a username and password for a server application opted in to SMTP credentials (smtp_password_auth; 409 otherwise); at most 2 are active (409). The password is in this response only. Audited smtp_credential.created. Permission: `applications:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "responses": {
           "default": {
             "$ref": "#/components/responses/Error"
@@ -4024,7 +4024,7 @@
           }
         ],
         "x-permission": "applications:manage",
-        "description": "A new password for the same username, effective at once (the old one stops). For a rotation without downtime, create a second credential, switch, then revoke the first. Audited smtp_credential.rotated. Permission: `applications:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "A new password for the same username, effective at once (the old one stops). For a rotation without downtime, create a second credential, switch, then revoke the first. Audited smtp_credential.rotated. Permission: `applications:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "responses": {
           "default": {
             "$ref": "#/components/responses/Error"
@@ -4074,7 +4074,7 @@
           }
         ],
         "x-permission": "applications:manage",
-        "description": "The credential stops at once, including SMTP sessions it opened (checked again at each MAIL FROM). Kept for the audit trail. Audited smtp_credential.revoked. Permission: `applications:manage`. Needs step-up (403 STEP_UP_REQUIRED with an RFC 9470 challenge).",
+        "description": "The credential stops at once, including SMTP sessions it opened (checked again at each MAIL FROM). Kept for the audit trail. Audited smtp_credential.revoked. Permission: `applications:manage`. Tenant-sensitive: a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 challenge.",
         "responses": {
           "default": {
             "$ref": "#/components/responses/Error"
@@ -4102,6 +4102,131 @@
             }
           }
         ]
+      }
+    },
+    "/api/v1/roles/assignments": {
+      "get": {
+        "description": "Who holds which MailOS role in the caller's workspace (ACS mailos/workspace tuples: users and teams), the changes waiting for a second administrator, and whether four eyes is on. Permission: `roles:view` or `roles:manage`.",
+        "operationId": "get_roles_assignments",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List role assignments",
+        "tags": [
+          "roles"
+        ],
+        "x-permission": "roles:view"
+      },
+      "put": {
+        "description": "Grant a MailOS role to a member of the workspace. Body {subject: {type: user|team, id: IAM UUID}, role: admin|template_editor|template_publisher|operator|auditor|viewer}. Written in ACS (mailos/workspace:<tid>) and in effect on the next request. Refused: your own roles (403 CANNOT_SELF_ASSIGN), a person who is not a member of the workspace (422 not_a_member), a grant to a team (422 team_grant_not_supported). With four_eyes_roles on, the change waits for a second administrator: 202 {status: pending, request}; otherwise 200 {status: applied}. Audited workspace_role.granted/revoked/requested with the subject's roles before and after. Permission: `roles:manage` (ACS manage_roles: the workspace's owners and administrators). Tenant-sensitive: a sign-in with a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 WWW-Authenticate challenge.",
+        "operationId": "put_roles_assignments",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Grant a role",
+        "tags": [
+          "roles"
+        ],
+        "x-permission": "roles:manage",
+        "x-step-up": true
+      },
+      "delete": {
+        "description": "Remove a MailOS role (a person's, or a team's existing one). Body {subject: {type: user|team, id: IAM UUID}, role: admin|template_editor|template_publisher|operator|auditor|viewer}. Written in ACS (mailos/workspace:<tid>) and in effect on the next request. Refused: your own roles (403 CANNOT_SELF_ASSIGN), a person who is not a member of the workspace (422 not_a_member), a grant to a team (422 team_grant_not_supported). With four_eyes_roles on, the change waits for a second administrator: 202 {status: pending, request}; otherwise 200 {status: applied}. Audited workspace_role.granted/revoked/requested with the subject's roles before and after. Permission: `roles:manage`. Tenant-sensitive: a sign-in with a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 WWW-Authenticate challenge.",
+        "operationId": "delete_roles_assignments",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Remove a role",
+        "tags": [
+          "roles"
+        ],
+        "x-permission": "roles:manage",
+        "x-step-up": true
+      }
+    },
+    "/api/v1/roles/requests/{id}/approve": {
+      "post": {
+        "description": "A second administrator applies a pending change: never its requester (403 FOUR_EYES_REQUIRED) or the person it changes (403 CANNOT_SELF_ASSIGN); 409 once decided or after 24 h. Audited workspace_role.granted/revoked with approved_by. Permission: `roles:manage`. Tenant-sensitive: a sign-in with a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 WWW-Authenticate challenge.",
+        "operationId": "post_roles_requests_id_approve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Approve a role change",
+        "tags": [
+          "roles"
+        ],
+        "x-permission": "roles:manage",
+        "x-step-up": true
+      }
+    },
+    "/api/v1/roles/requests/{id}/reject": {
+      "post": {
+        "description": "Close a pending change without applying it (its requester may withdraw it). Audited workspace_role.rejected. Permission: `roles:manage`. Tenant-sensitive: a sign-in with a second factor within 5 minutes, else 401 INSUFFICIENT_USER_AUTHENTICATION with an RFC 9470 WWW-Authenticate challenge.",
+        "operationId": "post_roles_requests_id_reject",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Reject a role change",
+        "tags": [
+          "roles"
+        ],
+        "x-permission": "roles:manage",
+        "x-step-up": true
       }
     },
     "/api/platform/v1/me": {

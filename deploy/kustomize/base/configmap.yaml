@@ -1,0 +1,108 @@
+# Settings the server, the worker and the migrate Job share (config/*.go env
+# tags; the image's CONFIG_DIR holds environments/production.yaml). Secrets
+# are not here: each Deployment reads them from Secret mailos-secrets by
+# secretKeyRef (secret.yaml.example). Peers to adjust per cluster: ADJUST.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mailos-config
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+data:
+  # production is the strictest: TLS everywhere, POSTGRES_PASSWORD, REDIS_TLS
+  # and AUDIT_DIGEST_SIGNING_KEY required. Only local, test and e2e allow
+  # plaintext.
+  APP_ENV: production
+  CONFIG_DIR: /app/environments
+  APP_LOG_LEVEL: info
+  APP_LOG_FORMAT: json
+  # In-flight requests get this long after SIGTERM; keep it below
+  # terminationGracePeriodSeconds minus the preStop sleep.
+  SHUTDOWN_TIMEOUT: 30s
+
+  # Listeners. TLS files: Secret mailos-tls (certificate.yaml). The Service
+  # publishes them as 8443 (HTTP) and 9443 (gRPC), the ports IAM dials.
+  HTTP_HOST: "0.0.0.0"
+  HTTP_PORT: "8080"
+  HTTP_TLS_CERT_FILE: /etc/mailos/tls/tls.crt
+  HTTP_TLS_KEY_FILE: /etc/mailos/tls/tls.key
+  HTTP_TLS_MIN_VERSION: "1.2"
+  GRPC_HOST: "0.0.0.0"
+  GRPC_PORT: "9090"
+  GRPC_TLS_CERT_FILE: /etc/mailos/tls/tls.crt
+  GRPC_TLS_KEY_FILE: /etc/mailos/tls/tls.key
+  GRPC_TLS_MIN_VERSION: "1.2"
+  # Prometheus on its own plain listener; NetworkPolicy admits only the
+  # observability namespace (deployments/networkpolicy/metrics-ingress.yaml).
+  METRICS_ENABLED: "true"
+  METRICS_ADDR: ":9102"
+
+  # ADJUST: the data stores in namespace mailos-data
+  # (deployments/networkpolicy/datastores-egress.yaml). POSTGRES_PASSWORD and
+  # REDIS_PASSWORD: Secret mailos-secrets.
+  POSTGRES_HOST: mailos-pg-rw.mailos-data.svc.cluster.local
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: mailos
+  POSTGRES_DB: mail_os
+  POSTGRES_SSL_MODE: verify-full
+  # pgx reads the CA for verify-full from here.
+  PGSSLROOTCERT: /etc/mailos/trust/ca.crt
+  REDIS_HOST: mailos-redis.mailos-data.svc.cluster.local
+  REDIS_PORT: "6379"
+  REDIS_DB: "0"
+  REDIS_TLS: "true"
+  REDIS_TLS_CA_FILE: /etc/mailos/trust/ca.crt
+
+  # ADJUST: the IAM origin (RFC 8414 issuer). IAM_SERVICE_CLIENT_ID,
+  # IAM_SERVICE_TENANT_ID and the console's MAILOS_CONSOLE_CLIENT_ID:
+  # Secret mailos-secrets. Set IAM_CA_FILE where it applies.
+  IAM_ISSUER: https://iam.example.com
+  IAM_AUDIENCE: mailos
+  IAM_SERVICE_TOPICS: "iam.*"
+  # The console's one OIDC client's tokens name exactly this audience.
+  MAILOS_CONSOLE_RESOURCE: mailos-console
+
+  # ACS decides every platform request and every console user's workspace
+  # request; production refuses to start without ACS_ENDPOINT and
+  # MAILOS_CONSOLE_APPLICATION_ID (Secret mailos-secrets, with ACS_CLIENT_ID).
+  # ADJUST: the app gateway (Service acs in namespace acs, gRPC 9090; its
+  # ingress admits namespaces labelled acs/client=true, namespace.yaml) and
+  # the IAM's token endpoint for the client credentials (tls_client_auth:
+  # the IAM itself, not the public ingress, which ends TLS). The client
+  # certificate is Secret mailos-acs-client (certificate.yaml); the CA
+  # bundle verifies ACS and the IAM.
+  ACS_ENDPOINT: acs.acs.svc.cluster.local:9090
+  ACS_SERVER_NAME: acs.acs.svc
+  ACS_CA_FILE: /etc/mailos/trust/ca.crt
+  ACS_CERT_FILE: /etc/mailos/acs/tls.crt
+  ACS_KEY_FILE: /etc/mailos/acs/tls.key
+  ACS_TOKEN_URL: https://iam.iam.svc.cluster.local:8443/oauth/token
+  ACS_TIMEOUT: 3s
+
+  # Tenant assurance (the operation table's tenant rows). Step-up for the
+  # sensitive class: acr at least STEP_UP_ACR within STEP_UP_MAX_AGE.
+  STEP_UP_ACR: urn:iam:acr:mfa
+  STEP_UP_MAX_AGE: 5m
+  # Floor of every tenant read and write: empty is none. Set
+  # urn:iam:acr:mfa only once the IAM's access policy for the console
+  # requires MFA in every enabled workspace (else password-only members get
+  # 401). TENANT_MAX_AGE: 0 or 1h to 24h (the console's session limit).
+  TENANT_ACR_FLOOR: ""
+  TENANT_MAX_AGE: 0s
+
+  KEY_MANAGER_PROVIDER: software
+  RATE_LIMIT_ENABLED: "true"
+  MESSAGE_RETENTION_DAYS: "30"
+  AUDIT_RETENTION_DAYS: "365"
+
+  # Off until configured: each needs its own settings and egress.
+  FEATURE_PUBSUB_INGEST: "false"
+  FEATURE_AUDIT_STREAM: "false"
+  FEATURE_RAW_HTML_BLOCKS: "false"
+  SMTP_ENABLED: "false"
+  SMTP_SUBMISSION_ENABLED: "false"
+  CLAMAV_ENABLED: "false"
+  TELEMETRY_ENABLED: "false"
+
+  # The internal CA joins the system roots for outbound https calls.
+  SSL_CERT_DIR: /etc/mailos/trust

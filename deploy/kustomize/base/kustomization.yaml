@@ -1,0 +1,45 @@
+# MailOS Kubernetes base: namespace, service accounts, shared configuration,
+# the listeners' certificate and the namespace's NetworkPolicies
+# (deployments/networkpolicy, docs/network-policy.md). The workloads are
+# components (server, worker, migrate) that an overlay includes;
+# overlays/dev shows the shape.
+#
+# Before the first deploy create, outside this repo (External Secrets from
+# Vault; see secret.yaml.example for the keys):
+#   Secret mailos-secrets   the settings that are secrets
+#   Secret mailos-trust     key ca.crt: the CA bundle MailOS verifies
+#                           Postgres, Redis (and an internal IAM) with
+# and a cert-manager ClusterIssuer internal-ca (certificate.yaml).
+#
+# Argo CD sync waves: the namespace (-3); the ConfigMap, the migrate service
+# account and the DNS and Postgres egress policies (-2); the default deny and
+# the migrate Job (-1, a Sync hook); everything else (0). The Deployments
+# therefore roll out only after the migrations have run.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: mailos
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: mailos
+    includeSelectors: false
+
+resources:
+  - namespace.yaml
+  - serviceaccounts.yaml
+  - configmap.yaml
+  - certificate.yaml
+  - ../../../deployments/networkpolicy
+
+patches:
+  # The migrate Job (wave -1) resolves names and reaches Postgres after the
+  # default deny (wave -1) is in place.
+  - target:
+      kind: NetworkPolicy
+      name: mailos-egress-(dns|postgres)
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          argocd.argoproj.io/sync-wave: "-2"

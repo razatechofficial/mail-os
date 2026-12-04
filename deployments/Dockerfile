@@ -1,10 +1,12 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 # MailOS image: the server, the worker, the Postgres migrator and the
-# bootstrap in one distroless nonroot image, so every Deployment and Job run
-# the same digest. The entrypoint is the server; the others are chosen with
-# `command`:
+# bootstrap in one distroless nonroot image. The default target (server) has
+# the server as its entrypoint; the others are chosen with `command`. The
+# worker target is the same filesystem with the worker as its entrypoint, so
+# CI publishes it as mailos-worker:
 #
 #   docker build -f deployments/Dockerfile -t mailos:dev --build-arg VERSION=$(git describe --tags --always) .
+#   docker build -f deployments/Dockerfile --target worker -t mailos-worker:dev .
 #   command: ["/app/mailos-worker"]
 #   command: ["/app/mailos-migrate-postgres", "up"]
 #   command: ["/app/mailos-bootstrap"]   (default templates, sending domain, test send)
@@ -15,11 +17,11 @@
 # emptyDir at /tmp only if a future feature needs scratch space.
 
 # -------- Build stage --------
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS builder
 
 WORKDIR /src
 
-# Package set is constrained by golang:1.26-alpine; exact apk=versions churn on every base rebuild.
+# Package set is constrained by the pinned golang alpine base; exact apk=versions churn on every base rebuild.
 # hadolint ignore=DL3018
 RUN apk add --no-cache ca-certificates tzdata git
 
@@ -45,7 +47,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     done
 
 # -------- Runtime stage --------
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS runtime
 
 ARG VERSION=dev
 ARG COMMIT=unknown
@@ -76,5 +78,16 @@ LABEL org.opencontainers.image.title="mailos" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${COMMIT}" \
       org.opencontainers.image.vendor="razatechofficial"
+
+# -------- Worker (--target worker) --------
+FROM runtime AS worker
+
+LABEL org.opencontainers.image.title="mailos-worker" \
+      org.opencontainers.image.description="Razatech MailOS worker (queues and schedules)"
+
+ENTRYPOINT ["/app/mailos-worker"]
+
+# -------- Server (default target, last) --------
+FROM runtime AS server
 
 ENTRYPOINT ["/app/mailos-server"]

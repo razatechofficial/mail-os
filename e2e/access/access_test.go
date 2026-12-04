@@ -1,9 +1,9 @@
 //go:build e2e
 
 // Package access proves the API's authorization from outside: every route
-// against every MailOS role (contract §5), no role, refused tokens, step-up
-// on the sensitive permissions with the RFC 9470 challenge, and that each
-// refusal is audited.
+// against every MailOS role (contract §5), no role, refused tokens, the
+// operation table's RFC 9470 401 challenge on the sensitive permissions,
+// and that each refusal is audited.
 package access
 
 import (
@@ -221,7 +221,6 @@ func TestRefusedTokens(t *testing.T) {
 		"not yet valid":             {Roles: []string{admin}, Extra: map[string]any{"nbf": time.Now().Add(time.Hour).Unix()}},
 		"another audience":          {Roles: []string{admin}, Audience: "xdr"},
 		"another issuer":            {Roles: []string{admin}, Extra: map[string]any{"iss": "https://evil.example.com"}},
-		"no tenant":                 {Roles: []string{admin}, Tenant: "-"},
 		"DPoP-bound sent as Bearer": {Roles: []string{admin}, JKT: "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"},
 		"no subject":                {Roles: []string{admin}, Extra: map[string]any{"sub": ""}},
 		"far-future issued-at":      {Roles: []string{admin}, Extra: map[string]any{"iat": time.Now().Add(24 * time.Hour).Unix()}},
@@ -237,6 +236,22 @@ func TestRefusedTokens(t *testing.T) {
 				t.Errorf("401 without a WWW-Authenticate error: %q", res.Header.Get("WWW-Authenticate"))
 			}
 		})
+	}
+}
+
+// AT-10: the console's token without a tid is the platform context, which
+// has no tenant path: every /api/v1 route is 404, the body of an unknown
+// path, never "all tenants".
+func TestConsoleTokenWithoutTenantIsNotFound(t *testing.T) {
+	tok, _ := fx.Env.UserToken(t, withTenant(harness.User{Roles: []string{admin}, Tenant: "-"}))
+	c := fx.Env.NewClient().WithBearer(tok)
+	unknown := c.ExpectError(t, http.StatusNotFound, "NOT_FOUND", http.MethodGet, "/api/v1/no-such-route", nil)
+	for _, r := range routes() {
+		res := c.Do(t, r.method, r.path, body(r))
+		if res.Status != http.StatusNotFound || res.Envelope().Error.Code != "NOT_FOUND" ||
+			res.Envelope().Error.Message != unknown.Envelope().Error.Message {
+			t.Errorf("no tid on %s %s = %s, want the 404 of an unknown path", r.method, r.path, res)
+		}
 	}
 }
 
@@ -269,6 +284,11 @@ func TestUnsignedAndMalformedTokens(t *testing.T) {
 	}
 }
 
+// TestStepUpOnSensitiveRoutes: MX4. A permitted person whose sign-in is too
+// old or too weak gets RFC 9470's 401 insufficient_user_authentication with
+// max_age or acr_values (AT-24, AT-25); an unknown acr ranks 0; a fresh aal3
+// sign-in passes (AT-70) and the EAP phrh alias does not (AT-41); a
+// delegated token is refused without a challenge.
 func TestStepUpOnSensitiveRoutes(t *testing.T) {
 	for _, r := range routes() {
 		if !r.stepUp {
@@ -281,30 +301,36 @@ func TestStepUpOnSensitiveRoutes(t *testing.T) {
 				return fx.As(t, u)
 			}
 			stale := as(harness.User{Roles: []string{role}, AuthAge: 10 * time.Minute})
-			res := stale.ExpectError(t, http.StatusForbidden, "STEP_UP_REQUIRED", r.method, r.path, body(r))
+			res := stale.ExpectError(t, http.StatusUnauthorized, insufficient, r.method, r.path, body(r))
 			h := res.Header.Get("WWW-Authenticate")
-			if !strings.Contains(h, `error="insufficient_user_authentication"`) || !strings.Contains(h, "max_age=") {
+			if !strings.Contains(h, `error="insufficient_user_authentication"`) || !strings.Contains(h, `max_age="300"`) {
 				t.Errorf("stale challenge = %q", h)
 			}
 			weak := as(harness.User{Roles: []string{role}, ACR: "urn:iam:acr:password"})
-			res = weak.ExpectError(t, http.StatusForbidden, "STEP_UP_REQUIRED", r.method, r.path, body(r))
-			if h := res.Header.Get("WWW-Authenticate"); !strings.Contains(h, "acr_values=") {
+			res = weak.ExpectError(t, http.StatusUnauthorized, insufficient, r.method, r.path, body(r))
+			if h := res.Header.Get("WWW-Authenticate"); !strings.Contains(h, `acr_values="urn:iam:acr:mfa"`) {
 				t.Errorf("weak sign-in challenge has no acr_values: %q", h)
 			}
-			unknown := as(harness.User{Roles: []string{role}, ACR: "0"})
-			unknown.ExpectError(t, http.StatusForbidden, "STEP_UP_REQUIRED", r.method, r.path, body(r))
+			for _, acr := range []string{"0", "phrh"} {
+				as(harness.User{Roles: []string{role}, ACR: acr}).ExpectError(t, http.StatusUnauthorized, insufficient, r.method, r.path, body(r))
+			}
 			delegated := as(harness.User{Roles: []string{role}, Extra: map[string]any{"act": map[string]any{"sub": harness.NewID()}}})
 			res = delegated.Expect(t, http.StatusForbidden, r.method, r.path, body(r))
-			if res.ErrorCode() == "STEP_UP_REQUIRED" {
+			if res.ErrorCode() == insufficient || res.Header.Get("WWW-Authenticate") != "" {
 				t.Errorf("a delegated token was offered step-up: %s", res)
 			}
-			fresh := as(harness.User{Roles: []string{role}})
-			if res := fresh.Do(t, r.method, r.path, body(r)); res.Status == http.StatusForbidden {
-				t.Errorf("fresh MFA sign-in refused: %s", res)
+			for _, acr := range []string{"", "urn:iam:acr:aal3"} {
+				fresh := as(harness.User{Roles: []string{role}, ACR: acr})
+				if res := fresh.Do(t, r.method, r.path, body(r)); res.Status == http.StatusForbidden || res.Status == http.StatusUnauthorized {
+					t.Errorf("fresh sign-in (acr %q) refused: %s", acr, res)
+				}
 			}
 		})
 	}
 }
+
+// insufficient is the 401 body code of RFC 9470's challenge.
+const insufficient = "INSUFFICIENT_USER_AUTHENTICATION"
 
 func TestStaleSignInStillReads(t *testing.T) {
 	stale := fx.As(t, harness.User{Roles: []string{admin}, AuthAge: 2 * time.Hour})
@@ -317,7 +343,7 @@ func TestRefusalsAreAudited(t *testing.T) {
 	v, sub := fx.NewUser(t, viewer)
 	v.ExpectError(t, http.StatusForbidden, "FORBIDDEN", http.MethodPost, "/api/v1/providers", map[string]any{})
 	stale := fx.As(t, harness.User{Subject: harness.NewID(), Roles: []string{admin}, AuthAge: 10 * time.Minute})
-	stale.ExpectError(t, http.StatusForbidden, "STEP_UP_REQUIRED", http.MethodGet, "/api/v1/analytics/audit-logs/export", nil)
+	stale.ExpectError(t, http.StatusUnauthorized, insufficient, http.MethodGet, "/api/v1/analytics/audit-logs/export", nil)
 
 	harness.Eventually(t, "the refusals in the audit log", 10*time.Second, func() bool {
 		log := fx.Admin(t).Expect(t, http.StatusOK, http.MethodGet, "/api/v1/analytics/audit-logs?limit=100", nil).String()

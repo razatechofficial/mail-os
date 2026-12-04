@@ -7,14 +7,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/razatechofficial/mail-os/application/applications/appstest"
 	"github.com/razatechofficial/mail-os/application/inbound"
-	"github.com/razatechofficial/mail-os/domain/access"
+	"github.com/razatechofficial/mail-os/domain/workspacerole"
 	"github.com/razatechofficial/mail-os/infrastructure/jwt"
+	"github.com/razatechofficial/mail-os/internal/testutil/fakeacs"
 	"github.com/razatechofficial/mail-os/internal/testutil/fakeiam"
 	"github.com/razatechofficial/mail-os/transport/http/middleware"
 )
@@ -100,9 +100,9 @@ func eventsRouter(t *testing.T) (*fakeiam.IAM, *gin.Engine, *evAudit, *evDispatc
 	log, disp := &evAudit{}, &evDispatcher{}
 	apps := appstest.New(appstest.Server("iam", evTenant, "iam.*"))
 	svc := inbound.NewService(apps, evTenants{}, &evStore{rows: map[string]inbound.Record{}}, evTx{}, disp, log)
-	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos"}), Tenants: evTenants{},
+	auth := &middleware.Auth{Verifier: jwt.NewVerifier(jwt.Config{Issuer: iam.Issuer, Audience: "mailos", ConsoleAudience: fakeiam.ConsoleAudience, ConsoleClientID: fakeiam.ConsoleClient}), Tenants: evTenants{},
 		Apps: apps, Audit: log}
-	g := middleware.Guard{StepUp: access.StepUpPolicy{MaxAge: 5 * time.Minute, ACR: access.ACRMFA}, Audit: log}
+	g := middleware.Guard{Workspace: fakeacs.Holding(workspacerole.Admin), Audit: log}
 	r := gin.New()
 	NewEventHandler(svc).Mount(r.Group("/api/v1", auth.Required()), g)
 	return iam, r, log, disp
@@ -164,7 +164,7 @@ func TestPostEventRefusals(t *testing.T) {
 		{"token for another tenant", iam.ServiceToken("iam", evOtherTenant), iamEvent("e5", reset, ""), "access_denied", "tenant_mismatch"},
 		{"foreign tenant", iam.ServiceToken("iam", evTenant), iamEvent("e2", reset, evOtherTenant), inbound.AuditRefused, "tenant_mismatch"},
 		{"wrong topic", iam.ServiceToken("iam", evTenant), iamEvent("e3", "mailos.campaign", evTenant), inbound.AuditRefused, "message_type_not_allowed"},
-		{"user token", iam.UserToken(fakeiam.User{Tenant: evTenant, Roles: []string{"mailos_admin"}}), iamEvent("e4", reset, evTenant), "access_denied", "permission"},
+		{"user token", iam.UserToken(fakeiam.User{Tenant: evTenant}), iamEvent("e4", reset, evTenant), "access_denied", "permission"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
