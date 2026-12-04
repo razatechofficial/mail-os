@@ -509,10 +509,10 @@ PY
 import re, sys
 
 path, name, repo, tag, digest = sys.argv[1:6]
-lines = open(path, encoding="utf-8").read().split("\n")
+lines = open(path, encoding="utf-8").read().split("\\n")
 start = None
 for i, line in enumerate(lines):
-    m = re.match(r"^(\s*)- name:\s*['\"]?([^'\"\s#]+)", line)
+    m = re.match(r"^(\\s*)- name:\\s*['\\"]?([^'\\"\\s#]+)", line)
     if m and m.group(2) == name:
         start, indent = i, len(m.group(1)) + 2
         break
@@ -525,11 +525,11 @@ while end < len(lines):
         break
     end += 1
 body = [l for l in lines[start + 1:end]
-        if not re.match(r"^\s*(newName|newTag|digest):", l)]
+        if not re.match(r"^\\s*(newName|newTag|digest):", l)]
 pad = " " * indent
 entry = [lines[start], f"{pad}newName: {repo}", f'{pad}newTag: "{tag}"', f"{pad}digest: {digest}"]
 lines[start:end] = entry + body
-open(path, "w", encoding="utf-8").write("\n".join(lines))
+open(path, "w", encoding="utf-8").write("\\n".join(lines))
 PY
                         fi
                       done
