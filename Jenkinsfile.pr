@@ -28,7 +28,7 @@ pipeline {
 
     environment {
         // Debian-based: -race needs cgo.
-        GOLANG_IMAGE   = 'golang:1.26-bookworm'
+        GOLANG_IMAGE   = 'golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52'
         GOSEC_VERSION  = 'v2.22.10'
         CI_REPORT_DIR  = 'ci-reports'
         // One stack per executor, so builds on one agent do not collide.

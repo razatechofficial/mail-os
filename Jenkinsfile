@@ -76,7 +76,7 @@ pipeline {
         GITOPS_DIR          = 'gitops-checkout'
 
         // Debian-based: the unit gate runs -race, which needs cgo.
-        GOLANG_IMAGE = 'golang:1.26-bookworm'
+        GOLANG_IMAGE = 'golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52'
         TRIVY_IMAGE  = 'aquasec/trivy:0.66.0'
         TRIVY_CACHE_VOLUME = 'mailos-trivy-db-cache'
         HADOLINT_IMAGE = 'hadolint/hadolint:2.12.0-alpine'
