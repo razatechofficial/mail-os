@@ -74,6 +74,11 @@ func TestMailServiceRefusesServicesAndMissingRoles(t *testing.T) {
 	if _, err := down.GetMessage(user("t1", "viewer"), &v1.GetMessageRequest{Id: "m1"}); status.Code(err) != codes.Unavailable {
 		t.Fatalf("ACS down: %v", err)
 	}
+	// ACS's "no policy" refusal (tenant.bind pending) is NotFound, as in HTTP.
+	pending := &MailService{Messages: msgs, Workspace: &fakeacs.Static{Err: &acs.RefusedError{Reason: acs.ReasonGrantDenied, Message: acs.NoPolicyMessage}}}
+	if _, err := pending.GetMessage(user("t1", "viewer"), &v1.GetMessageRequest{Id: "m1"}); status.Code(err) != codes.NotFound {
+		t.Fatalf("bind pending: %v", err)
+	}
 	none := &MailService{Messages: msgs}
 	if _, err := none.GetMessage(user("t1", "viewer"), &v1.GetMessageRequest{Id: "m1"}); status.Code(err) != codes.Unavailable {
 		t.Fatalf("no ACS: %v", err)

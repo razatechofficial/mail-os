@@ -120,12 +120,27 @@ func TestWorkspaceNotEnabled(t *testing.T) {
 	if !errors.Is(err, acs.ErrNotEnabled) || !errors.Is(err, acs.ErrNotBound) || errors.Is(err, acs.ErrUnavailable) {
 		t.Fatalf("not bound: %v", err)
 	}
+	if r := acs.RefusalOf(err); r != acs.RefusalNotBound {
+		t.Fatalf("not bound, reason %q", r)
+	}
+	// Installed, its tenant.bind awaiting approval: still not bound (404),
+	// not ACS refusing MailOS (503).
+	f.Install(other)
+	_, err = w.Decide(ctx, other, bob, workspacerole.Access)
+	if !errors.Is(err, acs.ErrNotEnabled) || !errors.Is(err, acs.ErrNotBound) || errors.Is(err, acs.ErrUnavailable) {
+		t.Fatalf("bind pending: %v", err)
+	}
+	if r := acs.RefusalOf(err); r != acs.RefusalNotBound {
+		t.Fatalf("bind pending, reason %q", r)
+	}
 	f.Bind(other)
 	f.AddMember(other, bob, fakeacs.Owner)
-	if _, err := w.Decide(ctx, other, bob, workspacerole.Access); !errors.Is(err, acs.ErrNotEnabled) || errors.Is(err, acs.ErrNotBound) {
+	_, err = w.Decide(ctx, other, bob, workspacerole.Access)
+	if !errors.Is(err, acs.ErrNotEnabled) || errors.Is(err, acs.ErrNotBound) || acs.RefusalOf(err) != acs.RefusalNotEnabled {
 		t.Fatalf("bound, not enabled: %v", err)
 	}
-	if _, err := w.Decide(ctx, other, alice, workspacerole.Access); !errors.Is(err, acs.ErrSubjectNotInTenant) {
+	_, err = w.Decide(ctx, other, alice, workspacerole.Access)
+	if !errors.Is(err, acs.ErrSubjectNotInTenant) || acs.RefusalOf(err) != acs.RefusalNotInWorkspace {
 		t.Fatalf("not a member: %v", err)
 	}
 	// A role in tid reaches nothing in other.
@@ -142,7 +157,7 @@ func TestWorkspaceUnavailable(t *testing.T) {
 	f, w, tokens := workspace(t)
 	ctx := context.Background()
 	f.SetUnavailable(true)
-	if ok, err := w.Decide(ctx, tid, bob, workspacerole.Access); ok || !errors.Is(err, acs.ErrUnavailable) {
+	if ok, err := w.Decide(ctx, tid, bob, workspacerole.Access); ok || !errors.Is(err, acs.ErrUnavailable) || acs.RefusalOf(err) != acs.RefusalUnavailable {
 		t.Fatalf("down: %v %v", ok, err)
 	}
 	if _, err := w.Capabilities(ctx, tid, bob); !errors.Is(err, acs.ErrUnavailable) {
@@ -153,7 +168,7 @@ func TestWorkspaceUnavailable(t *testing.T) {
 	}
 	f.SetUnavailable(false)
 	_, err := w.WriteRoles(ctx, tid, []acs.RoleHolding{{Role: workspacerole.Viewer, Subject: acs.Subject{Type: "service_account", ID: "s1"}}}, nil, "")
-	if !errors.Is(err, acs.ErrUnavailable) || acs.Reason(err) != "INVALID_SUBJECT" {
+	if !errors.Is(err, acs.ErrUnavailable) || acs.Reason(err) != "INVALID_SUBJECT" || acs.RefusalOf(err) != acs.RefusalRefused {
 		t.Fatalf("refused: %v", err)
 	}
 	tokens.err = errors.New("redis down")

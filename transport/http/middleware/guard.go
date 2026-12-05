@@ -14,6 +14,7 @@ import (
 	"github.com/razatechofficial/mail-os/infrastructure/acs"
 	apperrors "github.com/razatechofficial/mail-os/pkg/errors"
 	"github.com/razatechofficial/mail-os/pkg/logger"
+	"github.com/razatechofficial/mail-os/pkg/metrics"
 	"github.com/razatechofficial/mail-os/pkg/stepup"
 	"github.com/razatechofficial/mail-os/transport/http/response"
 )
@@ -156,22 +157,31 @@ func (g Guard) decide(c *gin.Context, p access.Principal, perms []access.Permiss
 
 // refuseACS answers an ACS outcome that decided nothing about the
 // permission: 404 for "not MailOS's workspace for this person", 503
-// otherwise.
+// otherwise. Every outcome is counted by reason. A workspace without an
+// ACS binding is an expected state until its tenant.bind is approved, so
+// it logs at info, once per workspace per unboundLogEvery; ACS failing
+// (unreachable, a bad answer, refusing MailOS's own request) logs ERROR.
 func (g Guard) refuseACS(c *gin.Context, err error) {
-	switch {
-	case errors.Is(err, acs.ErrNotEnabled), errors.Is(err, acs.ErrSubjectNotInTenant):
+	refusal := acs.RefusalOf(err)
+	metrics.ACSWorkspaceRefusal(refusal)
+	switch refusal {
+	case acs.RefusalNotBound, acs.RefusalNotEnabled, acs.RefusalNotInWorkspace:
+		if refusal == acs.RefusalNotBound {
+			tenant := requestTenant(c)
+			if ok, suppressed := unboundLog.allow(tenant, g.now()); ok {
+				logger.Info("acs: workspace not bound to MailOS; its requests are answered 404 until its ACS tenant.bind is approved",
+					logger.String("tenant", tenant), logger.String("reason", refusal), logger.String("acs_reason", acs.Reason(err)),
+					logger.Int("suppressed", suppressed))
+			}
+		}
 		reason := "not_enabled"
 		if errors.Is(err, acs.ErrSubjectNotInTenant) {
 			reason = "not_in_workspace"
 		}
-		if errors.Is(err, acs.ErrNotBound) {
-			// The IAM's enablement binds MailOS in the workspace: alert.
-			logger.Error("acs: mailos is not bound in the workspace", logger.String("tenant", requestTenant(c)), logger.Err(err))
-		}
 		g.record(c, "access_denied", map[string]any{"reason": reason, "decision_source": "acs"})
 		response.FromError(c, apperrors.NotFound("not found"))
 	default:
-		logger.Error("acs: tenant plane decision failed", logger.String("route", c.FullPath()), logger.Err(err))
+		logger.Error("acs: tenant plane decision failed", logger.String("route", c.FullPath()), logger.String("reason", refusal), logger.Err(err))
 		g.unavailable(c)
 	}
 }

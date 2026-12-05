@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -168,20 +169,40 @@ var ErrUnavailable = errors.New("the authorization service is unavailable")
 
 // ACS's refusal reasons for a tenant scope (the tenant plane).
 const (
-	// ReasonTenantMismatch: MailOS is not bound (installed) in the tenant.
+	// ReasonTenantMismatch: MailOS is not installed in the tenant (ACS does
+	// not list the tenant for MailOS).
 	ReasonTenantMismatch = "TENANT_MISMATCH"
+	// ReasonGrantDenied: MailOS's grant does not reach the call. With
+	// RefusalNoPolicyInTenant it means MailOS is installed in the tenant
+	// but has no binding there: the IAM pushed the installation and its
+	// tenant.bind awaits approval.
+	ReasonGrantDenied = "GRANT_DENIED"
 	// ReasonSubjectNotInTenant: a core subject is not in the tenant (a user
 	// who is no member, another tenant's team or enablement).
 	ReasonSubjectNotInTenant = "SUBJECT_NOT_IN_TENANT"
 )
 
+// RefusalNoPolicyInTenant is ACS's refusal class (ErrorInfo metadata
+// "refusal") of a GRANT_DENIED for an app without a binding in the tenant
+// (ACS application/guard noDocument): it tells that refusal apart from a
+// grant that lacks a permission.
+const RefusalNoPolicyInTenant = "no_policy_in_tenant"
+
+// NoPolicyMessage is ACS's GRANT_DENIED message for the same refusal. An
+// ACS release before the refusal class sends the message alone, so it is
+// matched only when ACS names no refusal class.
+// TODO: remove NoPolicyMessage and its match once every ACS MailOS calls
+// runs a release with the refusal class (razatechofficial/acs#8).
+const NoPolicyMessage = "the app has no policy in this tenant"
+
 // Typed refusals of a tenant scope; errors.Is matches a RefusedError of
 // the reason. Neither is an outage: the tenant plane answers 404 (not
 // enabled there, or not this person's workspace), never 503 or allow.
 var (
-	// ErrNotBound: MailOS has no ACS binding in the tenant (TENANT_MISMATCH),
-	// so MailOS is not enabled there as far as ACS knows. Worth an alert:
-	// the IAM's enablement creates the binding.
+	// ErrNotBound: MailOS has no ACS binding in the tenant: not installed
+	// (TENANT_MISMATCH), or installed with its tenant.bind not yet approved
+	// (GRANT_DENIED, RefusalNoPolicyInTenant). MailOS is not enabled there
+	// as far as ACS knows. An expected state while the bind awaits approval.
 	ErrNotBound = errors.New("mailos has no ACS binding in the tenant")
 	// ErrSubjectNotInTenant: the subject is not in the tenant
 	// (SUBJECT_NOT_IN_TENANT).
@@ -191,8 +212,11 @@ var (
 // RefusedError is ACS refusing the request itself (its grant, its
 // validation): retrying the same request does not help.
 type RefusedError struct {
-	Code    codes.Code
-	Reason  string // ACS's ErrorInfo reason, e.g. SUBJECT_NOT_PLATFORM
+	Code   codes.Code
+	Reason string // ACS's ErrorInfo reason, e.g. SUBJECT_NOT_PLATFORM
+	// Refusal is the refusal class within the reason (ErrorInfo metadata
+	// "refusal"), e.g. RefusalNoPolicyInTenant; "" when ACS names none.
+	Refusal string
 	Message string
 }
 
@@ -204,11 +228,21 @@ func (e *RefusedError) Error() string {
 func (e *RefusedError) Is(target error) bool {
 	switch target {
 	case ErrNotBound:
-		return e.Reason == ReasonTenantMismatch
+		return e.Reason == ReasonTenantMismatch || e.Reason == ReasonGrantDenied && e.noPolicy()
 	case ErrSubjectNotInTenant:
 		return e.Reason == ReasonSubjectNotInTenant
 	}
 	return false
+}
+
+// noPolicy reports a GRANT_DENIED for no policy in the tenant: by the
+// refusal class, or by the message from an ACS that sends none (the
+// fallback goes with NoPolicyMessage).
+func (e *RefusedError) noPolicy() bool {
+	if e.Refusal != "" {
+		return e.Refusal == RefusalNoPolicyInTenant
+	}
+	return strings.HasSuffix(e.Message, NoPolicyMessage)
 }
 
 // Reason is ACS's refusal reason of err, "" when err is no refusal.
@@ -219,6 +253,9 @@ func Reason(err error) string {
 	}
 	return ""
 }
+
+// metaRefusal is ACS's ErrorInfo metadata key of the refusal class.
+const metaRefusal = "refusal"
 
 func mapError(ctx context.Context, err error) error {
 	if err == nil {
@@ -233,7 +270,7 @@ func mapError(ctx context.Context, err error) error {
 		r := &RefusedError{Code: st.Code(), Message: st.Message()}
 		for _, d := range st.Details() {
 			if info, ok := d.(*errdetails.ErrorInfo); ok && info.GetDomain() == "acs" {
-				r.Reason = info.GetReason()
+				r.Reason, r.Refusal = info.GetReason(), info.GetMetadata()[metaRefusal]
 			}
 		}
 		return r
@@ -293,7 +330,8 @@ func (c *Client) CheckEach(ctx context.Context, scope string, res Object, perms 
 		}
 		for i, it := range resp.GetItems() {
 			if e := it.GetError(); e != nil {
-				return nil, &RefusedError{Code: codes.PermissionDenied, Reason: e.GetReason(), Message: perms[start+i] + ": " + e.GetMessage()}
+				return nil, &RefusedError{Code: codes.PermissionDenied, Reason: e.GetReason(), Refusal: e.GetMetadata()[metaRefusal],
+					Message: perms[start+i] + ": " + e.GetMessage()}
 			}
 			out = append(out, it.GetResponse().GetDecision() == acsv1.Decision_DECISION_ALLOWED)
 		}
