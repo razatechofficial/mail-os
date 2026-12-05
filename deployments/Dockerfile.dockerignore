@@ -11,3 +11,14 @@ e2e/.work/
 coverage.*
 *.out
 *.test
+
+# Local tooling and macOS/editor metadata: never part of the image. A glob
+# in go:embed names dot-files explicitly, so AppleDouble files (._*) from a
+# copied tree would be embedded.
+.idea/
+.vscode/
+**/._*
+**/.DS_Store
+**/.AppleDouble
+**/Thumbs.db
+**/*.swp
