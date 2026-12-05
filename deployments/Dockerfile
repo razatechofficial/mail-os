@@ -85,9 +85,18 @@ FROM runtime AS worker
 LABEL org.opencontainers.image.title="mailos-worker" \
       org.opencontainers.image.description="Razatech MailOS worker (queues and schedules)"
 
+# Distroless has no shell or curl: the binary probes its own /readyz on the
+# metrics listener (METRICS_ADDR). Kubernetes uses its own probes.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["/app/mailos-worker", "healthcheck"]
+
 ENTRYPOINT ["/app/mailos-worker"]
 
 # -------- Server (default target, last) --------
 FROM runtime AS server
+
+# The binary probes its own /ready on the HTTP listener (https with HTTP_TLS_*).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["/app/mailos-server", "healthcheck"]
 
 ENTRYPOINT ["/app/mailos-server"]
