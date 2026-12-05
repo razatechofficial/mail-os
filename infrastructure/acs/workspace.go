@@ -75,6 +75,33 @@ func classify(err error) error {
 	return err
 }
 
+// Refusal reasons of the tenant plane, for logs and metrics (RefusalOf).
+const (
+	RefusalNotBound       = "not_bound"        // no ACS binding: tenant.bind not approved (404)
+	RefusalNotEnabled     = "not_enabled"      // bound, MailOS not enabled there (404)
+	RefusalNotInWorkspace = "not_in_workspace" // the person is not in the workspace (404)
+	RefusalRefused        = "refused"          // ACS refused MailOS's own request (503)
+	RefusalUnavailable    = "unavailable"      // ACS did not answer, or answered badly (503)
+)
+
+// RefusalOf names a tenant-plane error by its refusal reason. The first
+// three are expected states; the last two are failures worth an alert.
+func RefusalOf(err error) string {
+	switch {
+	case errors.Is(err, ErrNotBound):
+		return RefusalNotBound
+	case errors.Is(err, ErrNotEnabled):
+		// Before the person: Ensure reads the enablement missing from the
+		// tenant as not enabled.
+		return RefusalNotEnabled
+	case errors.Is(err, ErrSubjectNotInTenant):
+		return RefusalNotInWorkspace
+	case Reason(err) != "":
+		return RefusalRefused
+	}
+	return RefusalUnavailable
+}
+
 func (w *Workspace) fresh(ctx context.Context, tenant string) (context.Context, error) {
 	if w.Tokens == nil {
 		return ctx, nil
