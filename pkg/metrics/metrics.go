@@ -53,6 +53,10 @@ var (
 	smtpRecipients = promauto.NewCounter(prometheus.CounterOpts{
 		Namespace: "mailos", Name: "smtp_recipients_queued_total", Help: "Messages queued from SMTP submissions (one per recipient).",
 	})
+	acsWorkspaceRefusals = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "mailos", Name: "acs_workspace_refusals_total",
+		Help: "Console requests the ACS tenant plane did not admit, by reason (not_bound, not_enabled, not_in_workspace, refused, unavailable).",
+	}, []string{"reason"})
 )
 
 // ObserveHTTP records one HTTP request.
@@ -98,6 +102,10 @@ func SMTPMessage(outcome string, recipients int) {
 		smtpRecipients.Add(float64(recipients))
 	}
 }
+
+// ACSWorkspaceRefusal records a console request the ACS tenant plane did
+// not admit (acs.RefusalOf names the reason).
+func ACSWorkspaceRefusal(reason string) { acsWorkspaceRefusals.WithLabelValues(reason).Inc() }
 
 // Handler serves the registry.
 func Handler() http.Handler { return promhttp.Handler() }
