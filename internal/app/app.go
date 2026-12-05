@@ -8,6 +8,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os/signal"
 	"sync"
@@ -86,7 +87,7 @@ func RunServer(cfg *config.Config) error {
 		g.Go(smtpSrv.Start)
 	}
 	if cfg.Metrics.Enabled {
-		g.Go(func() error { return serveMetrics(gctx, cfg.Metrics.Addr) })
+		g.Go(func() error { return serveMetrics(gctx, cfg.Metrics.Addr, c.Ready) })
 	}
 	for _, consume := range c.Consumers {
 		g.Go(func() error { return consume(gctx) })
@@ -140,7 +141,7 @@ func RunWorker(cfg *config.Config) error {
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return srv.Run(gctx) })
 	if cfg.Metrics.Enabled {
-		g.Go(func() error { return serveMetrics(gctx, cfg.Metrics.Addr) })
+		g.Go(func() error { return serveMetrics(gctx, cfg.Metrics.Addr, c.Ready) })
 	}
 	logger.Info("mailos worker started", logger.String("env", cfg.App.Env))
 	return g.Wait()
@@ -162,10 +163,12 @@ func startTelemetry(ctx context.Context, cfg *config.Config, service string) (fu
 	}, nil
 }
 
-func serveMetrics(ctx context.Context, addr string) error {
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", metrics.Handler())
-	s := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+// serveMetrics serves /metrics, and the health of a process that has no
+// other HTTP listener (the worker): /healthz while it runs, /readyz while
+// ready reports Postgres and Redis reachable. The image's HEALTHCHECK and
+// the kubelet probe these.
+func serveMetrics(ctx context.Context, addr string, ready func(context.Context) error) error {
+	s := &http.Server{Addr: addr, Handler: metricsMux(ready), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		<-ctx.Done()
 		_ = s.Close()
@@ -174,4 +177,29 @@ func serveMetrics(ctx context.Context, addr string) error {
 		return err
 	}
 	return nil
+}
+
+func metricsMux(ready func(context.Context) error) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", metrics.Handler())
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeHealth(w, http.StatusOK, "ok")
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		rctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		if err := ready(rctx); err != nil {
+			writeHealth(w, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+		writeHealth(w, http.StatusOK, "ready")
+	})
+	return mux
+}
+
+func writeHealth(w http.ResponseWriter, code int, status string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_, _ = fmt.Fprintf(w, "{\"status\":%q}\n", status)
 }
