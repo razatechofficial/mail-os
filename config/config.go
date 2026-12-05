@@ -622,6 +622,33 @@ func validateIssuer(raw string, production, plaintext bool) error {
 	return nil
 }
 
+// Listeners are the addresses the processes serve on.
+type Listeners struct {
+	HTTP    HTTP    `yaml:"http"`
+	Metrics Metrics `yaml:"metrics"`
+}
+
+// LoadListeners reads only the listener settings, from the same sources as
+// Load and without validating the rest: the healthcheck subcommand needs
+// nothing else.
+func LoadListeners() (*Listeners, error) {
+	var l Listeners
+	_ = godotenv.Load(".env")
+	configDir := os.Getenv("CONFIG_DIR")
+	if configDir == "" {
+		configDir = "environments"
+	}
+	if f := filepath.Join(configDir, getEnvironment()+".yaml"); fileExists(f) {
+		if err := cleanenv.ReadConfig(f, &l); err != nil {
+			return nil, fmt.Errorf("failed to read %s: %w", f, err)
+		}
+	}
+	if err := cleanenv.ReadEnv(&l); err != nil {
+		return nil, fmt.Errorf("failed to read environment: %w", err)
+	}
+	return &l, nil
+}
+
 // LoadDatabase reads only what the migration tool needs: the environment,
 // APP_ENV and the Postgres connection. It applies the same TLS rule as Load.
 func LoadDatabase() (*Config, error) {
