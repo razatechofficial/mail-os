@@ -10,7 +10,8 @@
 //
 // Tenant scopes (the tenant plane, module v2): a call in a tenant MailOS is
 // not bound in is refused TENANT_MISMATCH, as ACS refuses an app that is
-// not installed in the tenant. Core subjects must be in the tenant
+// not installed in the tenant, or GRANT_DENIED "the app has no policy in
+// this tenant" once Install lists the tenant (its tenant.bind pending). Core subjects must be in the tenant
 // (SUBJECT_NOT_IN_TENANT), for checks, writes and deletes alike (ACS
 // refuses deleting a tuple whose user has left the tenant). App objects are
 // qualified by their tenant, as in ACS, so one tenant never reaches
@@ -131,6 +132,7 @@ type ACS struct {
 	keys        map[string]idempotent
 
 	bound       map[string]bool
+	installed   map[string]bool
 	members     map[string]map[string]string // tenant → user → owner|admin|member
 	teams       map[string]string            // team → tenant
 	teamMembers map[string]map[string]bool   // team → users
@@ -140,7 +142,7 @@ type ACS struct {
 // New returns an empty fake.
 func New() *ACS {
 	return &ACS{Now: time.Now, rels: map[string]rel{}, keys: map[string]idempotent{}, bound: map[string]bool{},
-		members: map[string]map[string]string{}, teams: map[string]string{}, teamMembers: map[string]map[string]bool{},
+		installed: map[string]bool{}, members: map[string]map[string]string{}, teams: map[string]string{}, teamMembers: map[string]map[string]bool{},
 		enablements: map[string]enablement{}}
 }
 
@@ -209,6 +211,15 @@ func (a *ACS) Relationships() []string {
 // removes the binding.
 func (a *ACS) Bind(tenant string)   { a.setBound(tenant, true) }
 func (a *ACS) Unbind(tenant string) { a.setBound(tenant, false) }
+
+// Install lists tenant for MailOS without binding it, as the IAM does
+// before it proposes the tenant.bind: calls there are refused GRANT_DENIED
+// until Bind.
+func (a *ACS) Install(tenant string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.installed[tenant] = true
+}
 
 func (a *ACS) setBound(tenant string, on bool) {
 	a.mu.Lock()
@@ -328,7 +339,7 @@ func (a *ACS) enter(ctx context.Context, method string, tenant *acsv1.TenantSele
 	scope := tenant.GetTenantId()
 	a.mu.Lock()
 	a.calls = append(a.calls, method+" "+scope)
-	down, bound := a.unavailable || a.downIn[scope], a.bound[scope]
+	down, bound, installed := a.unavailable || a.downIn[scope], a.bound[scope], a.installed[scope]
 	a.mu.Unlock()
 	if down {
 		return "", status.Error(codes.Unavailable, "fake ACS is down")
@@ -346,7 +357,11 @@ func (a *ACS) enter(ctx context.Context, method string, tenant *acsv1.TenantSele
 	if !strings.HasPrefix(resourceType, "mailos/") {
 		return "", refuse(codes.PermissionDenied, "GRANT_DENIED", "%s is not the app's own type", resourceType)
 	}
-	if scope != Platform && !bound {
+	switch {
+	case scope == Platform, bound:
+	case installed:
+		return "", refuse(codes.PermissionDenied, "GRANT_DENIED", "the app has no policy in this tenant")
+	default:
 		return "", refuse(codes.PermissionDenied, ReasonTenantMismatch, "the app is not installed in tenant %q", scope)
 	}
 	return scope, nil

@@ -254,6 +254,20 @@ func TestTenantRefusalsAreTyped(t *testing.T) {
 	if !errors.Is(err, acs.ErrNotBound) || errors.Is(err, acs.ErrSubjectNotInTenant) || errors.Is(err, acs.ErrUnavailable) {
 		t.Fatalf("not bound: %v", err)
 	}
+	// Installed, its tenant.bind pending: ACS's GRANT_DENIED "no policy"
+	// is not bound too, alone and per item of a bulk check.
+	f.Install(tid)
+	_, err = c.Check(ctx, tid, ws, "access", acs.User(alice))
+	if !errors.Is(err, acs.ErrNotBound) || acs.Reason(err) != acs.ReasonGrantDenied || errors.Is(err, acs.ErrUnavailable) {
+		t.Fatalf("bind pending: %v", err)
+	}
+	item := &acs.RefusedError{Reason: acs.ReasonGrantDenied, Message: "enabled: " + acs.NoPolicyMessage}
+	if !errors.Is(item, acs.ErrNotBound) {
+		t.Fatalf("bind pending, bulk item: %v", item)
+	}
+	if other := (&acs.RefusedError{Reason: acs.ReasonGrantDenied, Message: "permission mailos/workspace#x is not in the app's policy"}); errors.Is(other, acs.ErrNotBound) {
+		t.Fatalf("another GRANT_DENIED matched not bound: %v", other)
+	}
 	f.Bind(tid)
 	_, err = c.Check(ctx, tid, ws, "access", acs.User(alice))
 	if !errors.Is(err, acs.ErrSubjectNotInTenant) || errors.Is(err, acs.ErrNotBound) {

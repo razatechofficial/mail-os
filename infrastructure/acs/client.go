@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -168,20 +169,33 @@ var ErrUnavailable = errors.New("the authorization service is unavailable")
 
 // ACS's refusal reasons for a tenant scope (the tenant plane).
 const (
-	// ReasonTenantMismatch: MailOS is not bound (installed) in the tenant.
+	// ReasonTenantMismatch: MailOS is not installed in the tenant (ACS does
+	// not list the tenant for MailOS).
 	ReasonTenantMismatch = "TENANT_MISMATCH"
+	// ReasonGrantDenied: MailOS's grant does not reach the call. With
+	// NoPolicyMessage it means MailOS is installed in the tenant but has no
+	// binding there: the IAM pushed the installation and its tenant.bind
+	// awaits approval.
+	ReasonGrantDenied = "GRANT_DENIED"
 	// ReasonSubjectNotInTenant: a core subject is not in the tenant (a user
 	// who is no member, another tenant's team or enablement).
 	ReasonSubjectNotInTenant = "SUBJECT_NOT_IN_TENANT"
 )
 
+// NoPolicyMessage is ACS's GRANT_DENIED message for an app without a
+// binding in the tenant (ACS application/guard noDocument). ACS has no
+// reason of its own for it, so the message tells it apart from a grant
+// that lacks a permission.
+const NoPolicyMessage = "the app has no policy in this tenant"
+
 // Typed refusals of a tenant scope; errors.Is matches a RefusedError of
 // the reason. Neither is an outage: the tenant plane answers 404 (not
 // enabled there, or not this person's workspace), never 503 or allow.
 var (
-	// ErrNotBound: MailOS has no ACS binding in the tenant (TENANT_MISMATCH),
-	// so MailOS is not enabled there as far as ACS knows. Worth an alert:
-	// the IAM's enablement creates the binding.
+	// ErrNotBound: MailOS has no ACS binding in the tenant: not installed
+	// (TENANT_MISMATCH), or installed with its tenant.bind not yet approved
+	// (GRANT_DENIED, NoPolicyMessage). MailOS is not enabled there as far
+	// as ACS knows. An expected state while the bind awaits approval.
 	ErrNotBound = errors.New("mailos has no ACS binding in the tenant")
 	// ErrSubjectNotInTenant: the subject is not in the tenant
 	// (SUBJECT_NOT_IN_TENANT).
@@ -204,7 +218,8 @@ func (e *RefusedError) Error() string {
 func (e *RefusedError) Is(target error) bool {
 	switch target {
 	case ErrNotBound:
-		return e.Reason == ReasonTenantMismatch
+		return e.Reason == ReasonTenantMismatch ||
+			e.Reason == ReasonGrantDenied && strings.HasSuffix(e.Message, NoPolicyMessage)
 	case ErrSubjectNotInTenant:
 		return e.Reason == ReasonSubjectNotInTenant
 	}
