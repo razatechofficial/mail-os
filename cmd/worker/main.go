@@ -3,8 +3,11 @@
 package main
 
 import (
+	"os"
+
 	"github.com/razatechofficial/mail-os/config"
 	"github.com/razatechofficial/mail-os/internal/app"
+	"github.com/razatechofficial/mail-os/internal/healthcheck"
 	"github.com/razatechofficial/mail-os/pkg/logger"
 )
 
@@ -15,6 +18,10 @@ var (
 )
 
 func main() {
+	// `mailos-worker healthcheck [path]`: the image's HEALTHCHECK.
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(healthcheck.Run(os.Args[2:], healthcheck.Worker, os.Stderr))
+	}
 	_ = logger.InitSimple("info", "json")
 	cfg, err := config.Load()
 	if err != nil {
