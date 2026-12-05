@@ -15,6 +15,7 @@ import (
 	domainmsg "github.com/razatechofficial/mail-os/domain/message"
 	"github.com/razatechofficial/mail-os/domain/workspacerole"
 	"github.com/razatechofficial/mail-os/infrastructure/acs"
+	"github.com/razatechofficial/mail-os/pkg/metrics"
 	"github.com/razatechofficial/mail-os/pkg/pagination"
 	grpctransport "github.com/razatechofficial/mail-os/transport/grpc"
 )
@@ -74,8 +75,11 @@ func (s *MailService) user(ctx context.Context, perm access.Permission) (access.
 		return p, status.Error(codes.Unavailable, "the authorization service is unavailable; try again shortly")
 	}
 	got, err := s.Workspace.DecideEach(ctx, p.TenantID, p.Subject, []workspacerole.Permission{workspacerole.Of(perm)})
+	if err != nil {
+		metrics.ACSWorkspaceRefusal(acs.RefusalOf(err))
+	}
 	switch {
-	case errors.Is(err, acs.ErrNotEnabled), errors.Is(err, acs.ErrSubjectNotInTenant):
+	case errors.Is(err, acs.ErrNotEnabled), errors.Is(err, acs.ErrNotBound), errors.Is(err, acs.ErrSubjectNotInTenant):
 		return p, status.Error(codes.NotFound, "not found")
 	case err != nil:
 		return p, status.Error(codes.Unavailable, "the authorization service is unavailable; try again shortly")
