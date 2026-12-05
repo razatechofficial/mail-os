@@ -121,6 +121,9 @@ type ACS struct {
 	Now func() time.Time
 	// Authenticate, when set, checks each call's bearer token.
 	Authenticate func(ctx context.Context, token string) error
+	// NoRefusalClass answers an unbound tenant's GRANT_DENIED by its
+	// message alone, as an ACS release before the refusal class does.
+	NoRefusalClass bool
 
 	mu          sync.Mutex
 	rels        map[string]rel
@@ -339,7 +342,7 @@ func (a *ACS) enter(ctx context.Context, method string, tenant *acsv1.TenantSele
 	scope := tenant.GetTenantId()
 	a.mu.Lock()
 	a.calls = append(a.calls, method+" "+scope)
-	down, bound, installed := a.unavailable || a.downIn[scope], a.bound[scope], a.installed[scope]
+	down, bound, installed, legacy := a.unavailable || a.downIn[scope], a.bound[scope], a.installed[scope], a.NoRefusalClass
 	a.mu.Unlock()
 	if down {
 		return "", status.Error(codes.Unavailable, "fake ACS is down")
@@ -360,7 +363,12 @@ func (a *ACS) enter(ctx context.Context, method string, tenant *acsv1.TenantSele
 	switch {
 	case scope == Platform, bound:
 	case installed:
-		return "", refuse(codes.PermissionDenied, "GRANT_DENIED", "the app has no policy in this tenant")
+		if legacy {
+			return "", refuse(codes.PermissionDenied, "GRANT_DENIED", "the app has no policy in this tenant")
+		}
+		st, _ := status.New(codes.PermissionDenied, "the app has no policy in this tenant").WithDetails(&errdetails.ErrorInfo{
+			Domain: "acs", Reason: "GRANT_DENIED", Metadata: map[string]string{"refusal": "no_policy_in_tenant"}})
+		return "", st.Err()
 	default:
 		return "", refuse(codes.PermissionDenied, ReasonTenantMismatch, "the app is not installed in tenant %q", scope)
 	}

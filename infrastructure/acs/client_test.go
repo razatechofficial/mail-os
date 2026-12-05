@@ -254,20 +254,38 @@ func TestTenantRefusalsAreTyped(t *testing.T) {
 	if !errors.Is(err, acs.ErrNotBound) || errors.Is(err, acs.ErrSubjectNotInTenant) || errors.Is(err, acs.ErrUnavailable) {
 		t.Fatalf("not bound: %v", err)
 	}
-	// Installed, its tenant.bind pending: ACS's GRANT_DENIED "no policy"
-	// is not bound too, alone and per item of a bulk check.
+	// Installed, its tenant.bind pending: ACS's GRANT_DENIED with the
+	// refusal class no_policy_in_tenant is not bound too, alone and per
+	// item of a bulk check.
 	f.Install(tid)
 	_, err = c.Check(ctx, tid, ws, "access", acs.User(alice))
-	if !errors.Is(err, acs.ErrNotBound) || acs.Reason(err) != acs.ReasonGrantDenied || errors.Is(err, acs.ErrUnavailable) {
+	var refused *acs.RefusedError
+	if !errors.Is(err, acs.ErrNotBound) || acs.Reason(err) != acs.ReasonGrantDenied || errors.Is(err, acs.ErrUnavailable) ||
+		!errors.As(err, &refused) || refused.Refusal != acs.RefusalNoPolicyInTenant {
 		t.Fatalf("bind pending: %v", err)
 	}
-	item := &acs.RefusedError{Reason: acs.ReasonGrantDenied, Message: "enabled: " + acs.NoPolicyMessage}
+	item := &acs.RefusedError{Reason: acs.ReasonGrantDenied, Refusal: acs.RefusalNoPolicyInTenant, Message: "enabled: denied"}
 	if !errors.Is(item, acs.ErrNotBound) {
 		t.Fatalf("bind pending, bulk item: %v", item)
 	}
 	if other := (&acs.RefusedError{Reason: acs.ReasonGrantDenied, Message: "permission mailos/workspace#x is not in the app's policy"}); errors.Is(other, acs.ErrNotBound) {
 		t.Fatalf("another GRANT_DENIED matched not bound: %v", other)
 	}
+	// The refusal class decides when ACS names one, whatever the message.
+	if other := (&acs.RefusedError{Reason: acs.ReasonGrantDenied, Refusal: "core_prefixed", Message: acs.NoPolicyMessage}); errors.Is(other, acs.ErrNotBound) {
+		t.Fatalf("another refusal class matched not bound: %v", other)
+	}
+	// An older ACS sends the message alone: the fallback still reads it
+	// as not bound.
+	f.NoRefusalClass = true
+	_, err = c.Check(ctx, tid, ws, "access", acs.User(alice))
+	if !errors.Is(err, acs.ErrNotBound) || !errors.As(err, &refused) || refused.Refusal != "" {
+		t.Fatalf("bind pending, older ACS: %v", err)
+	}
+	if item := (&acs.RefusedError{Reason: acs.ReasonGrantDenied, Message: "enabled: " + acs.NoPolicyMessage}); !errors.Is(item, acs.ErrNotBound) {
+		t.Fatalf("bind pending, older ACS, bulk item: %v", item)
+	}
+	f.NoRefusalClass = false
 	f.Bind(tid)
 	_, err = c.Check(ctx, tid, ws, "access", acs.User(alice))
 	if !errors.Is(err, acs.ErrSubjectNotInTenant) || errors.Is(err, acs.ErrNotBound) {
